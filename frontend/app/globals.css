@@ -1,0 +1,191 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Design tokens (HSL channels). Text/background pairs are chosen for WCAG AA:
+ * *-foreground on its base, and each tone (success/warning/danger/evidence) as text on
+ * a 10–15% tint of itself over --card.
+ */
+:root {
+  --background: 40 20% 98%;
+  --foreground: 222 32% 12%;
+  --card: 0 0% 100%;
+  --card-foreground: 222 32% 12%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 222 32% 12%;
+  --primary: 184 64% 23%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 215 20% 93%;
+  --secondary-foreground: 222 32% 14%;
+  --muted: 216 18% 94%;
+  --muted-foreground: 219 12% 36%;
+  --accent: 234 56% 44%;
+  --accent-foreground: 0 0% 100%;
+  --success: 150 70% 24%;
+  --warning: 30 92% 29%;
+  --destructive: 0 72% 40%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 218 16% 86%;
+  --input: 218 12% 58%;
+  --ring: 184 70% 30%;
+  --radius: 0.625rem;
+}
+
+.dark {
+  --background: 222 26% 7%;
+  --foreground: 210 24% 94%;
+  --card: 222 22% 10%;
+  --card-foreground: 210 24% 94%;
+  --popover: 222 22% 12%;
+  --popover-foreground: 210 24% 94%;
+  --primary: 177 58% 52%;
+  --primary-foreground: 222 30% 8%;
+  --secondary: 222 16% 17%;
+  --secondary-foreground: 210 24% 94%;
+  --muted: 222 17% 15%;
+  --muted-foreground: 217 14% 70%;
+  --accent: 232 90% 78%;
+  --accent-foreground: 230 40% 12%;
+  --success: 148 55% 62%;
+  --warning: 40 92% 64%;
+  --destructive: 0 88% 74%;
+  --destructive-foreground: 222 30% 8%;
+  --border: 222 14% 22%;
+  --input: 222 12% 44%;
+  --ring: 177 62% 58%;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html {
+    background: hsl(var(--background));
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: "cv11", "ss01";
+  }
+
+  ::selection {
+    background: hsl(var(--primary) / 0.22);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer components {
+  .focus-ring {
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background;
+  }
+
+  /* Answer and document prose (no typography plugin: explicit, predictable rules). */
+  .prose-answer {
+    @apply text-[0.95rem] leading-7 text-foreground;
+    overflow-wrap: anywhere;
+  }
+  .prose-answer > * + * {
+    @apply mt-3;
+  }
+  .prose-answer h1,
+  .prose-answer h2,
+  .prose-answer h3,
+  .prose-answer h4 {
+    @apply mt-5 font-serif font-semibold leading-snug tracking-tight;
+  }
+  .prose-answer h1 {
+    @apply text-xl;
+  }
+  .prose-answer h2 {
+    @apply text-lg;
+  }
+  .prose-answer h3,
+  .prose-answer h4 {
+    @apply text-base;
+  }
+  .prose-answer ul {
+    @apply list-disc space-y-1 pl-5;
+  }
+  .prose-answer ol {
+    @apply list-decimal space-y-1 pl-5;
+  }
+  .prose-answer li > p {
+    @apply m-0;
+  }
+  .prose-answer a {
+    @apply font-medium text-primary underline underline-offset-2;
+  }
+  .prose-answer strong {
+    @apply font-semibold;
+  }
+  .prose-answer blockquote {
+    @apply border-l-2 border-primary/50 pl-4 text-muted-foreground;
+  }
+  .prose-answer code {
+    @apply rounded bg-muted px-1 py-0.5 font-mono text-[0.85em];
+  }
+  .prose-answer pre {
+    @apply overflow-x-auto rounded-lg border bg-muted/60 p-3 text-sm leading-6;
+  }
+  .prose-answer pre code {
+    @apply bg-transparent p-0;
+  }
+  .prose-answer table {
+    @apply block w-full overflow-x-auto border-collapse text-sm;
+  }
+  .prose-answer th,
+  .prose-answer td {
+    @apply border px-3 py-1.5 text-left align-top;
+  }
+  .prose-answer th {
+    @apply bg-muted font-semibold;
+  }
+  .prose-answer hr {
+    @apply my-4;
+  }
+}
+
+/* highlight.js tokens (rehype-highlight), tuned for both themes. */
+.hljs-comment,
+.hljs-quote {
+  color: hsl(var(--muted-foreground));
+  font-style: italic;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-built_in {
+  color: hsl(var(--accent));
+}
+.hljs-string,
+.hljs-attr,
+.hljs-template-tag {
+  color: hsl(var(--success));
+}
+.hljs-number,
+.hljs-literal,
+.hljs-variable {
+  color: hsl(var(--warning));
+}
+.hljs-title,
+.hljs-section,
+.hljs-name {
+  color: hsl(var(--primary));
+  font-weight: 600;
+}
