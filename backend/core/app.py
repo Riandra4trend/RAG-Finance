@@ -1,0 +1,82 @@
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from backend.api.router import api_router, root_router
+from backend.auth.service import bootstrap_admin
+from backend.config.settings import Settings, get_settings
+from backend.core.container import Container, build_container
+from backend.core.exception_handlers import register_exception_handlers
+from backend.core.middleware import request_context_middleware
+from backend.ingestion import repository
+from backend.logging.structured import configure_logging
+from backend.retrieval.vector_index import VectorIndexSpec, ensure_vector_index
+
+logger = logging.getLogger(__name__)
+
+
+async def _startup(container: Container) -> None:
+    settings = container.settings
+    try:
+        await container.database.ping()
+    except Exception:
+        logger.exception(
+            "database_unavailable",
+            extra={"detail": "Start PostgreSQL (docker compose up -d db) and run the migrations."},
+        )
+        return
+    try:
+        async with container.database.session() as session:
+            await repository.sync_sources(session, settings)
+            await bootstrap_admin(session, settings)
+            await ensure_vector_index(
+                session,
+                spec=VectorIndexSpec(container.embedder.model_key, container.embedder.dimension),
+                provider=container.embedder.provider,
+                model=container.embedder.model,
+            )
+            await session.commit()
+        interrupted = await container.ingestion.mark_interrupted_jobs()
+        if interrupted:
+            logger.warning("ingestion_jobs_interrupted", extra={"count": interrupted})
+    except Exception:
+        logger.exception("startup_tasks_failed", extra={"detail": "Have the migrations been applied?"})
+    if not settings.auth_enabled:
+        logger.warning("auth_disabled", extra={"detail": "AUTH_ENABLED=false: every request is a local admin."})
+
+
+def create_app(settings: Settings | None = None, *, container: Container | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    configure_logging(settings.log_level)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.container = container or build_container(settings)
+        await _startup(app.state.container)
+        yield
+        await app.state.container.database.dispose()
+
+    app = FastAPI(
+        title=settings.app_name,
+        version=settings.app_version,
+        debug=settings.debug,
+        lifespan=lifespan,
+        docs_url="/docs" if settings.app_env != "production" else None,
+        redoc_url=None,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization", "X-Request-ID"],
+        expose_headers=["X-Request-ID", "X-Response-Time-Ms"],
+    )
+    app.middleware("http")(request_context_middleware)
+    register_exception_handlers(app)
+    app.include_router(root_router)
+    app.include_router(api_router, prefix=settings.api_prefix)
+    return app
