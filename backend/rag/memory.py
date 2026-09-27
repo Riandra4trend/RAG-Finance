@@ -1,0 +1,95 @@
+"""Conversation memory with bounded token use.
+
+The model never receives the whole conversation. It gets:
+
+    rolling summary of older turns + the most recent turns + current question + evidence
+
+Old turns are summarised (LLM, or an extractive fallback) once the unsummarised part
+grows beyond ``MEMORY_SUMMARIZE_AFTER_MESSAGES``. Citation markers are stripped from
+earlier answers because their numbers referred to earlier evidence.
+"""
+
+import logging
+import re
+
+from backend.config.settings import Settings
+from backend.db.models import Message
+from backend.ingestion.text import truncate_to_tokens
+from backend.llm.openrouter import OpenRouterClient
+from backend.models.llm import ChatMessage
+from backend.rag.prompts import CONDENSE_PROMPT, SUMMARY_PROMPT
+
+logger = logging.getLogger(__name__)
+_MARKER = re.compile(r"\s?\[\d{1,3}(?:\s*[,;–-]\s*\d{1,3})*\]")
+
+
+class ConversationMemory:
+    def __init__(self, settings: Settings, client: OpenRouterClient) -> None:
+        self.settings = settings
+        self.client = client
+
+    def history_messages(self, messages: list[Message]) -> list[ChatMessage]:
+        usable = [message for message in messages if message.status == "complete" and message.content]
+        recent = usable[-self.settings.memory_recent_messages :]
+        history: list[ChatMessage] = []
+        for message in recent:
+            content = _MARKER.sub("", message.content) if message.role == "assistant" else message.content
+            history.append(
+                ChatMessage(
+                    role="assistant" if message.role == "assistant" else "user",
+                    content=truncate_to_tokens(content, self.settings.memory_max_message_tokens),
+                )
+            )
+        return history
+
+    def needs_summary(self, message_count: int, summarized_count: int) -> bool:
+        if self.settings.memory_summary_mode == "off":
+            return False
+        unsummarized = message_count - summarized_count - self.settings.memory_recent_messages
+        return unsummarized >= self.settings.memory_summarize_after_messages
+
+    async def summarize(self, messages: list[Message], previous_summary: str | None) -> str:
+        older = messages[: max(0, len(messages) - self.settings.memory_recent_messages)]
+        if not older:
+            return previous_summary or ""
+        if self.settings.memory_summary_mode == "llm" and self.client.is_configured:
+            transcript = "\n".join(
+                f"{message.role.upper()}: {truncate_to_tokens(_MARKER.sub('', message.content), 300)}"
+                for message in older
+            )
+            prompt = (f"Previous summary:\n{previous_summary}\n\n" if previous_summary else "") + transcript
+            try:
+                response = await self.client.complete_chat(
+                    [ChatMessage(role="system", content=SUMMARY_PROMPT), ChatMessage(role="user", content=prompt)],
+                    max_tokens=300,
+                    temperature=0.0,
+                )
+                return response.content.strip()
+            except Exception:
+                logger.warning("conversation_summary_failed", exc_info=True)
+        questions = [message.content for message in older if message.role == "user"][-8:]
+        return "Topik sebelumnya: " + " | ".join(truncate_to_tokens(question, 40) for question in questions)
+
+    async def condense(self, question: str, history: list[ChatMessage]) -> str | None:
+        """Standalone retrieval query for a context-dependent follow-up question."""
+        if not history:
+            return None
+        if self.client.is_configured:
+            transcript = "\n".join(f"{message.role}: {truncate_to_tokens(message.content, 200)}" for message in history[-4:])
+            try:
+                response = await self.client.complete_chat(
+                    [
+                        ChatMessage(role="system", content=CONDENSE_PROMPT),
+                        ChatMessage(role="user", content=f"Conversation:\n{transcript}\n\nLatest message: {question}"),
+                    ],
+                    max_tokens=120,
+                    temperature=0.0,
+                )
+                rewritten = response.content.strip().strip('"')
+                if 3 <= len(rewritten) <= 500:
+                    return rewritten
+            except Exception:
+                logger.warning("query_condense_failed", exc_info=True)
+        # Deterministic fallback: carry the previous user question as context.
+        previous = next((message.content for message in reversed(history) if message.role == "user"), None)
+        return f"{question} (konteks: {truncate_to_tokens(previous, 60)})" if previous else None
