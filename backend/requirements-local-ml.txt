@@ -1,0 +1,3 @@
+# Optional: local (no-API) embeddings and cross-encoder reranking.
+# CPU inference is slow for large corpora; prefer an embedding API for full indexing.
+fastembed>=0.4
