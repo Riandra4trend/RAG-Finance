@@ -1,0 +1,26 @@
+.DS_Store
+.env
+.env.*
+!.env.example
+
+__pycache__/
+*.py[cod]
+*.tsbuildinfo
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+
+node_modules/
+.next/
+out/
+dist/
+coverage/
+
+*.log
+
+# Local data (downloaded documents, logs)
+backend/.data/
+
+backend/evaluation/reports/*.json
