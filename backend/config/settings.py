@@ -36,7 +36,9 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     api_prefix: str = "/api"
     cors_origins: CommaList = Field(
-        default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
+        default_factory=lambda: [
+            "http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:3010", "http://127.0.0.1:3010",
+        ]
     )
 
     # --- Security --------------------------------------------------------------------
@@ -71,14 +73,25 @@ class Settings(BaseSettings):
     openrouter_site_url: str | None = None
     openrouter_app_name: str = "RAG Finance"
     llm_models: CommaList = Field(default_factory=list)
+    # Tried in order when the selected model is overloaded (5xx) or out of quota (429).
+    llm_fallback_models: CommaList = Field(default_factory=list)
     llm_temperature: float = 0.1
     llm_max_output_tokens: int = 1800
     llm_pricing: dict[str, dict[str, float]] = Field(default_factory=dict)
     request_timeout_seconds: float = 60.0
     llm_stream_idle_timeout_seconds: float = 120.0
 
+    # --- LLM (Google Gemini, OpenAI-compatible endpoint) ------------------------------
+    # Used when OPENROUTER_API_KEY is not set.
+    gemini_api_key: SecretStr | None = None
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    gemini_model: str = "gemini-3.8-flash"
+    gemini_reasoning_effort: Literal["none", "minimal", "low", "medium", "high"] | None = "low"
+    # Thinking tokens count toward the output limit, so this is added to every max_tokens.
+    gemini_thinking_tokens: int = 4096
+
     # --- Embeddings ------------------------------------------------------------------
-    embedding_provider: Literal["openrouter", "openai_compatible", "fastembed", "hashing"] = (
+    embedding_provider: Literal["openrouter", "openai_compatible", "gemini", "fastembed", "hashing"] = (
         "openrouter"
     )
     embedding_model: str = "qwen/qwen3-embedding-0.6b"
@@ -93,6 +106,22 @@ class Settings(BaseSettings):
     embedding_document_prefix: str = ""
     embedding_send_dimensions: bool = False
     embedding_timeout_seconds: float = 60.0
+    # Process-wide pacing (Gemini): each TEXT in a batch counts as one request; 0 = unlimited.
+    embedding_requests_per_minute: int = Field(default=0, ge=0)
+    # Estimated input tokens per minute (``estimate_tokens``, ~3.8 characters per token).
+    embedding_tokens_per_minute: int = Field(default=0, ge=0)
+    # Keep retrying HTTP 429 this long before stopping the job (documents stay pending).
+    embedding_rate_limit_max_wait_seconds: float = Field(default=900.0, ge=0)
+    # Daily quota exhausted: "stop" ends the job (documents stay pending), "wait" sleeps
+    # until the reset at midnight Pacific.
+    embedding_daily_quota_action: Literal["stop", "wait"] = "stop"
+    # Chat never waits longer than this for the embedding quota, or for a local model that is
+    # still loading (keyword search instead).
+    embedding_query_max_wait_seconds: float = Field(default=10.0, ge=0)
+    # Local models (fastembed): ONNX threads per inference (0 = onnxruntime default, one per
+    # physical core) and the directory the model is downloaded to once (fastembed cache_dir).
+    embedding_threads: int = Field(default=0, ge=0)
+    embedding_cache_dir: str | None = "backend/.data/models"
 
     # --- Reranking -------------------------------------------------------------------
     reranker_provider: Literal["none", "llm", "http", "cross_encoder"] = "none"
@@ -113,11 +142,28 @@ class Settings(BaseSettings):
     ranking_weight_metadata: float = 0.35
     ranking_weight_recency: float = 0.05
     ranking_weight_title: float = 0.3
+    # Subtracted from tax documents whose DJP categories are empty or only "Lainnya".
+    ranking_weight_off_topic: float = 0.2
+    # Embedding-model specific: 0.35 suits qwen3-embedding; gemini-embedding-2 scores even
+    # unrelated chunks 0.54-0.62, so use about 0.60 there; e5 models score everything
+    # 0.77-0.91: 0.834 for multilingual-e5-small, between the highest off-topic (0.832) and the
+    # lowest relevant (0.835) top score measured (calibrate with backend/evaluation).
     retrieval_min_similarity: float = 0.35
     context_max_tokens: int = 6000
     context_max_chunks: int = 10
     context_max_chunks_per_document: int = 4
+    # Chunks with the latest amended wording of articles (e.g. UU PPh Pasal 17 as restated
+    # by UU HPP) added next to the older wording in the evidence, on top of the
+    # CONTEXT_MAX_CHUNKS retrieved ones; 0 disables. CONTEXT_MAX_TOKENS still holds: above it
+    # they displace the lowest-ranked evidence.
+    context_max_amendment_chunks: int = 4
     query_rewrite_mode: Literal["off", "followup", "always"] = "followup"
+
+    # --- Answer policy ---------------------------------------------------------------
+    # false: explicit no-answer when the indexed sources do not answer (no LLM call).
+    # true : one more LLM call with a separate prompt: a general-knowledge answer labelled
+    #        "Jawaban umum — belum diverifikasi ...", without citations.
+    general_knowledge_fallback: bool = False
 
     # --- Conversation memory ---------------------------------------------------------
     memory_recent_messages: int = 6
@@ -133,7 +179,7 @@ class Settings(BaseSettings):
 
     # --- Ingestion / crawling --------------------------------------------------------
     sources_enabled: CommaList = Field(
-        default_factory=lambda: ["bi_jdih", "ojk_regulasi", "sikepo", "djp_peraturan"]
+        default_factory=lambda: ["bi_jdih", "ojk_regulasi", "sikepo", "djp_peraturan", "jdih_kemenkeu"]
     )
     ingestion_concurrency: int = 3
     # Crawl sources concurrently (they live on different servers; politeness is per host).
@@ -154,14 +200,27 @@ class Settings(BaseSettings):
     crawler_known_pages_before_stop: int = 3
     # Extra public intermediate CAs for official servers with incomplete TLS chains.
     crawler_extra_ca_file: str | None = "backend/certs/extra-intermediates.pem"
-    # DJP document type ids: UU, Perpu, PP, Perpres, PMK, KMK, PER-DJP, KEP-DJP.
+    # DJP document type ids, most tax-relevant first (discovery order):
+    # UU, Perpu, PP, PMK, PER-DJP, KEP-DJP, KMK, Perpres.
     djp_document_type_ids: CommaList = Field(
         default_factory=lambda: [
-            "13926", "13904", "13902", "13903", "13899", "13881", "13894", "13877",
+            "13926", "13904", "13902", "13899", "13894", "13877", "13881", "13903",
         ]
     )
     # Periodic notices that add noise (weekly exchange rates, interest-rate tables).
     djp_exclude_title_patterns: CommaList = Field(
+        default_factory=lambda: [r"^nilai kurs", r"^tarif bunga sebagai dasar"]
+    )
+    # JDIH Kemenkeu search forms ("bentuk") walked for tax regulations, most tax-relevant
+    # first: UU, Perpu, PP, PMK, PER/KEP Dirjen (DJP only), KMK, Perpres.
+    jdih_kemenkeu_forms: CommaList = Field(
+        default_factory=lambda: [
+            "Undang-Undang", "Peraturan Pemerintah Pengganti Undang-Undang", "Peraturan Pemerintah",
+            "Peraturan Menteri", "Peraturan Unit Eselon I", "Keputusan Unit Eselon I", "Keputusan Menteri",
+            "Peraturan Presiden",
+        ]
+    )
+    jdih_kemenkeu_exclude_title_patterns: CommaList = Field(
         default_factory=lambda: [r"^nilai kurs", r"^tarif bunga sebagai dasar"]
     )
     ocr_provider: Literal["tesseract", "none"] = "tesseract"
@@ -192,10 +251,13 @@ class Settings(BaseSettings):
     @field_validator(
         "cors_origins",
         "llm_models",
+        "llm_fallback_models",
         "allowed_upload_extensions",
         "sources_enabled",
         "djp_document_type_ids",
         "djp_exclude_title_patterns",
+        "jdih_kemenkeu_forms",
+        "jdih_kemenkeu_exclude_title_patterns",
         mode="before",
     )
     @classmethod
@@ -207,6 +269,8 @@ class Settings(BaseSettings):
         "bootstrap_admin_email",
         "bootstrap_admin_password",
         "openrouter_api_key",
+        "gemini_api_key",
+        "gemini_reasoning_effort",
         "embedding_api_key",
         "embedding_base_url",
         "reranker_api_key",
@@ -252,8 +316,27 @@ class Settings(BaseSettings):
 
     # --- Derived values ----------------------------------------------------------------
     @property
+    def llm_provider(self) -> Literal["openrouter", "gemini"]:
+        """OpenRouter when its key is set, otherwise Gemini when its key is set."""
+        if self.openrouter_api_key is None and self.gemini_api_key is not None:
+            return "gemini"
+        return "openrouter"
+
+    @property
+    def llm_api_key(self) -> SecretStr | None:
+        return self.gemini_api_key if self.llm_provider == "gemini" else self.openrouter_api_key
+
+    @property
+    def llm_base_url(self) -> str:
+        return self.gemini_base_url if self.llm_provider == "gemini" else self.openrouter_base_url
+
+    @property
+    def llm_default_model(self) -> str:
+        return self.gemini_model if self.llm_provider == "gemini" else self.openrouter_model
+
+    @property
     def available_models(self) -> list[str]:
-        models = list(dict.fromkeys([self.openrouter_model, *self.llm_models]))
+        models = list(dict.fromkeys([self.llm_default_model, *self.llm_models]))
         return [model for model in models if model]
 
     @property

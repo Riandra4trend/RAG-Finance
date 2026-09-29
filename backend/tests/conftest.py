@@ -19,7 +19,9 @@ os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["EMBEDDING_PROVIDER"] = "hashing"
 os.environ["APP_ENV"] = "test"
 os.environ.pop("OPENROUTER_API_KEY", None)
+os.environ.pop("GEMINI_API_KEY", None)
 os.environ.pop("EMBEDDING_API_KEY", None)
+os.environ.pop("GENERAL_KNOWLEDGE_FALLBACK", None)
 
 import asyncio  # noqa: E402
 import uuid  # noqa: E402
@@ -39,7 +41,7 @@ PSYCOPG_DSN = TEST_DATABASE_URL.replace("postgresql+psycopg://", "postgresql://"
 TABLES = (
     "chunk_embeddings", "document_chunks", "document_relations", "document_versions", "documents",
     "ingestion_errors", "ingestion_jobs", "messages", "conversations", "retrieval_logs", "users",
-    "embedding_models", "sources",
+    "embedding_models", "embedding_cache", "sources",
 )
 
 
@@ -53,6 +55,7 @@ def make_settings(tmp_path: Path | None = None, **overrides: Any) -> Settings:
         "auth_enabled": False,
         "secret_key": "test-secret-key-" + "x" * 32,
         "openrouter_api_key": None,
+        "gemini_api_key": None,
         "openrouter_model": "test/model-a",
         "llm_models": ["test/model-b"],
         "embedding_provider": "hashing",
@@ -89,6 +92,8 @@ class FakeLLM:
     """Stands in for ``OpenRouterClient`` - records calls, never touches the network."""
 
     answer_chunks: list[str] = field(default_factory=lambda: ["Jawaban [1]."])
+    # One list of chunks per stream_chat call (consumed in order); answer_chunks once it is empty.
+    answer_script: list[list[str]] = field(default_factory=list)
     completion: str = "pertanyaan mandiri"
     configured: bool = True
     stream_calls: list[list[ChatMessage]] = field(default_factory=list)
@@ -100,7 +105,8 @@ class FakeLLM:
 
     async def stream_chat(self, messages, *, model=None, temperature=None, max_tokens=None):  # noqa: ANN001
         self.stream_calls.append(list(messages))
-        for chunk in self.answer_chunks:
+        chunks = self.answer_script.pop(0) if self.answer_script else self.answer_chunks
+        for chunk in chunks:
             yield LlmStreamChunk(content=chunk, model=model)
         yield LlmStreamChunk(model=model, usage=LlmUsage(prompt_tokens=100, completion_tokens=20, total_tokens=120, cost=0.0012))
         yield LlmStreamChunk(is_done=True)

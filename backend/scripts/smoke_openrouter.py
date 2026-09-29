@@ -22,7 +22,7 @@ async def main() -> None:
         ),
     ]
 
-    print(f"Model: {settings.openrouter_model}")
+    print(f"Provider: {client.provider_name}  Model: {settings.llm_default_model}")
     print("Streaming response:")
 
     try:
