@@ -44,6 +44,7 @@ export const deleteConversation = (id: string) =>
 export const sendFeedback = (messageId: string, body: FeedbackRequest) =>
   apiRequest<Message>(`/messages/${encodeURIComponent(messageId)}/feedback`, { method: "POST", json: body });
 
+/** Backend limits: page_size ≤ 100, q ≤ 200 characters. */
 export interface ResourceQuery {
   q?: string;
   domain?: string;
@@ -60,16 +61,25 @@ export interface ResourceQuery {
 
 export const listResources = (query: ResourceQuery, signal?: AbortSignal) =>
   apiRequest<ResourcePage>("/resources", { params: { ...query }, signal });
-export const getFacets = (domain?: string) =>
-  apiRequest<ResourceFacets>("/resources/facets", { params: { domain } });
-export const getResource = (id: string) => apiRequest<ResourceDetail>(`/resources/${encodeURIComponent(id)}`);
-export const getResourceChunks = (id: string, params: { page: number; page_size: number; q?: string }) =>
-  apiRequest<ChunkPage>(`/resources/${encodeURIComponent(id)}/chunks`, { params });
+export const getFacets = (domain?: string, signal?: AbortSignal) =>
+  apiRequest<ResourceFacets>("/resources/facets", { params: { domain }, signal });
+export const getResource = (id: string, signal?: AbortSignal) =>
+  apiRequest<ResourceDetail>(`/resources/${encodeURIComponent(id)}`, { signal });
+
+/** Backend limits: page_size ≤ 100, q ≤ 200 characters. */
+export interface ChunkQuery {
+  page: number;
+  page_size: number;
+  q?: string;
+}
+export const getResourceChunks = (id: string, params: ChunkQuery, signal?: AbortSignal) =>
+  apiRequest<ChunkPage>(`/resources/${encodeURIComponent(id)}/chunks`, { params: { ...params }, signal });
 /** Stored copy of an uploaded document (404 when not stored). */
 export const resourceFileUrl = (id: string, index = 0) =>
   apiUrl(`/resources/${encodeURIComponent(id)}/file`, { index });
-export const listSources = () => apiRequest<SourceInfo[]>("/sources");
+export const listSources = (signal?: AbortSignal) => apiRequest<SourceInfo[]>("/sources", { signal });
 
+/** Backend limits: q 1..500 characters, limit ≤ 50, domain finance|tax. Each call embeds the query (quota). */
 export interface SearchQuery {
   q: string;
   domain: string;
@@ -87,19 +97,37 @@ export const updateIngestion = (body: IngestionRequest) =>
   apiRequest<Job>("/ingestion/update", { method: "POST", json: body });
 export const retryFailed = () => apiRequest<Job>("/ingestion/retry-failed", { method: "POST" });
 export const reindex = () => apiRequest<Job>("/ingestion/reindex", { method: "POST" });
-export const listJobs = (limit = 10) => apiRequest<Job[]>("/ingestion/jobs", { params: { limit } });
-export const getJob = (id: string) => apiRequest<JobDetail>(`/ingestion/status/${encodeURIComponent(id)}`);
+/** Backend limits: limit ≤ 100. */
+export const listJobs = (limit = 10, signal?: AbortSignal) =>
+  apiRequest<Job[]>("/ingestion/jobs", { params: { limit }, signal });
+export const getJob = (id: string, signal?: AbortSignal) =>
+  apiRequest<JobDetail>(`/ingestion/status/${encodeURIComponent(id)}`, { signal });
 export const cancelJob = (id: string) =>
   apiRequest<Job>(`/ingestion/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" });
-export const listIngestionErrors = (params: { job_id?: string; limit?: number }) =>
-  apiRequest<IngestionError[]>("/ingestion/errors", { params });
+/** Backend limits: limit ≤ 500. */
+export interface IngestionErrorQuery {
+  job_id?: string;
+  limit?: number;
+}
+export const listIngestionErrors = (params: IngestionErrorQuery, signal?: AbortSignal) =>
+  apiRequest<IngestionError[]>("/ingestion/errors", { params: { ...params }, signal });
 export const uploadDocument = (form: FormData) =>
   apiRequest<UploadResponse>("/documents/upload", { method: "POST", form });
 
 export const getAdminStats = () => apiRequest<AdminStats>("/admin/stats");
-export const listLogs = (params: { page: number; page_size: number; domain?: string; status?: string; q?: string }) =>
-  apiRequest<LogPage>("/admin/logs", { params });
-export const getLog = (id: string) => apiRequest<LogDetail>(`/admin/logs/${encodeURIComponent(id)}`);
+/** Backend limits: page_size ≤ 100, q ≤ 200 characters. */
+export interface LogQuery {
+  page: number;
+  page_size: number;
+  domain?: string;
+  status?: string;
+  q?: string;
+}
+export const listLogs = (params: LogQuery, signal?: AbortSignal) =>
+  apiRequest<LogPage>("/admin/logs", { params: { ...params }, signal });
+export const getLog = (id: string, signal?: AbortSignal) =>
+  apiRequest<LogDetail>(`/admin/logs/${encodeURIComponent(id)}`, { signal });
+/** Backend limits: query 1..4000 characters. Embeds the query (quota). */
 export const debugRetrieve = (body: DebugRetrieveRequest) =>
   apiRequest<DebugRetrieveResponse>("/admin/debug/retrieve", { method: "POST", json: body });
 
@@ -108,6 +136,7 @@ const STREAM_EVENTS = new Set<ChatStreamEvent["event"]>([
   "status",
   "analysis",
   "sources",
+  "answer_mode",
   "token",
   "done",
   "error",

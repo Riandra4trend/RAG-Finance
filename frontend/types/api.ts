@@ -2,6 +2,11 @@
  * Types for the RAG Finance API, matching `contracts/openapi.json`.
  * Where the OpenAPI schema is loosely typed (`Record<string, unknown>`), the documented
  * shape from FRONTEND_SPEC.md section 2 is used (e.g. `Citation`, SSE events).
+ * The JSON blobs of traces, logs, job progress and resource details follow what the backend
+ * writes: backend/retrieval/service.py:164-230 (trace, candidates), backend/rag/service.py:346-387
+ * (retrieval log), backend/services/resources.py:143-218 (resource detail),
+ * backend/ingestion/service.py:55-67/111-160 (job progress, stages) and
+ * backend/ingestion/summarize.py:68-83 (key topics, important articles). Older rows may lack keys.
  */
 
 export type DomainKey = "finance" | "tax";
@@ -25,6 +30,11 @@ export interface AppConfig {
   models: string[];
   default_model: string;
   llm_configured: boolean;
+  /**
+   * The GENERAL_KNOWLEDGE_FALLBACK setting. When true and `llm_configured`, questions the indexed
+   * sources cannot answer get a labelled, uncited general answer (without an LLM: the no-answer).
+   */
+  general_knowledge_fallback: boolean;
   embedding_model: string;
   reranker: string;
   ocr_available: boolean;
@@ -57,6 +67,25 @@ export interface UserInfo {
 export interface CitationRelation {
   relation: string;
   reference: string;
+}
+
+/**
+ * Link between older and amended wording of an article (backend/retrieval/amendments.py):
+ * `superseded` = this chunk holds wording a later regulation replaced, `amending` = this chunk is the
+ * latest amended wording found in the sources, `cited` = this chunk refers to an amended article. `numbers` are the evidence
+ * numbers of the other side.
+ */
+export interface AmendmentNote {
+  role: "superseded" | "amending" | "cited" | string;
+  article: string;
+  regulation: string;
+  amended_by: string;
+  /** Empty for a `superseded` chunk whose own ayat the amended chunks in the evidence do not restate. */
+  numbers: number[];
+  /** The older regulation the question names by number (answer from it first). */
+  asked?: string;
+  /** A historical question's year: the latest amendment up to it. */
+  as_of?: number;
 }
 
 export interface Citation {
@@ -92,6 +121,7 @@ export interface Citation {
   excerpt: string;
   text: string;
   relations: CitationRelation[];
+  amendments?: AmendmentNote[];
   score: number;
   cited: boolean;
 }
@@ -114,10 +144,17 @@ export interface LlmUsage {
   [key: string]: unknown;
 }
 
+/**
+ * grounded: answered from cited official evidence · general: general knowledge, labelled and
+ * uncited · no_answer: explicit "no sufficient legal basis" answer.
+ */
+export type AnswerMode = "grounded" | "general" | "no_answer";
+
 export interface ChatResponse {
   conversation_id: string;
   message_id: string;
   answer: string;
+  answer_mode: AnswerMode;
   citations: Citation[];
   warnings: string[];
   unverified_references: string[];
@@ -168,6 +205,12 @@ export interface TokenEvent {
 
 export type DoneEvent = ChatResponse;
 
+/** Sent before the text of a non-grounded answer: discard any text streamed so far, then append tokens again. */
+export interface AnswerModeEvent {
+  mode: Exclude<AnswerMode, "grounded">;
+  reason: "insufficient_evidence" | "evidence_not_relevant";
+}
+
 export interface StreamErrorEvent {
   code: string;
   message: string;
@@ -180,6 +223,7 @@ export type ChatStreamEvent =
   | { event: "status"; data: StatusEvent }
   | { event: "analysis"; data: AnalysisEvent }
   | { event: "sources"; data: SourcesEvent }
+  | { event: "answer_mode"; data: AnswerModeEvent }
   | { event: "token"; data: TokenEvent }
   | { event: "done"; data: DoneEvent }
   | { event: "error"; data: StreamErrorEvent };
@@ -209,6 +253,9 @@ export interface ConversationSummary {
 export interface MessageMeta {
   domain?: string;
   is_sufficient?: boolean;
+  /** Missing on messages saved before answer modes existed: derive it from `is_sufficient`. */
+  answer_mode?: AnswerMode;
+  answer_mode_reason?: string | null;
   warnings?: string[];
   unverified_references?: string[];
   near_misses?: Citation[];
@@ -291,6 +338,8 @@ export interface ResourcePage {
 
 export interface VersionFile {
   url?: string | null;
+  /** Storage-relative path; present when a stored copy exists. */
+  path?: string | null;
   kind?: string | null;
   role?: string | null;
   size?: number | null;
@@ -328,14 +377,27 @@ export interface ResourceRelation {
   origin: string;
 }
 
+export interface ImportantArticle {
+  article: string;
+  reason: string;
+}
+
+export interface ResourceError {
+  stage: string;
+  error_type: string;
+  message: string;
+  suggested_action: string | null;
+  created_at: string;
+}
+
 export interface ResourceDetail extends ResourceSummary {
   summary: string | null;
-  key_topics: unknown[];
-  important_articles: unknown[];
+  key_topics: string[];
+  important_articles: ImportantArticle[];
   source_metadata: Record<string, unknown>;
   versions: ResourceVersion[];
   relations: ResourceRelation[];
-  recent_errors: Record<string, unknown>[];
+  recent_errors: ResourceError[];
 }
 
 export interface FacetValue {
@@ -429,13 +491,53 @@ export interface SearchResultDocument {
 export interface SearchResponse {
   query: string;
   domain: string;
-  analysis: Record<string, unknown>;
+  analysis: QueryAnalysisTrace;
   results: SearchResultDocument[];
   total_candidates: number;
   took_ms: number;
 }
 
 /* -------------------------------------------------------------- ingestion */
+
+export type JobType = "initialize" | "update" | "retry_failed" | "upload" | "reindex";
+export type JobStatus =
+  | "pending"
+  | "running"
+  | "completed"
+  | "completed_with_errors"
+  | "failed"
+  | "cancelled"
+  | "interrupted";
+/** Job-level stage; failed/cancelled jobs have their stage overwritten with the final status. */
+export type JobStage =
+  | "queued"
+  | "starting"
+  | "discovering"
+  | "checking_changes"
+  | "processing"
+  | "embedding"
+  | "reconciling"
+  | "completed"
+  | "failed"
+  | "cancelled";
+export type SourceStage = "discovering" | "checking_changes" | "processing" | "done" | "failed";
+
+export interface ReconcileSummary {
+  relations_linked: number;
+  status_propagated: number;
+  status_revoked: number;
+}
+
+/** `JobOut.params`: the request body of the job, plus `document_id` for uploads. */
+export interface IngestionJobParams {
+  sources?: string[];
+  max_documents_per_source?: number;
+  full_scan?: boolean;
+  force?: boolean;
+  reprocess?: boolean;
+  document_id?: string;
+  [key: string]: unknown;
+}
 
 export interface IngestionRequest {
   sources?: string[];
@@ -484,17 +586,19 @@ export interface JobProgress {
   embeddings_generated?: number;
   embeddings_reused?: number;
   current_source?: string | null;
-  source_stages?: Record<string, string>;
+  source_stages?: Record<string, SourceStage | string>;
+  reconcile?: ReconcileSummary | null;
+  low_disk?: boolean;
   warnings?: string[];
   [key: string]: unknown;
 }
 
 export interface Job {
   id: string;
-  job_type: string;
-  status: string;
-  stage: string;
-  params: Record<string, unknown>;
+  job_type: JobType | string;
+  status: JobStatus | string;
+  stage: JobStage | string;
+  params: IngestionJobParams;
   progress: JobProgress;
   error_message: string | null;
   cancel_requested: boolean;
@@ -517,6 +621,12 @@ export interface UploadResponse {
 
 /* ------------------------------------------------------------------ admin */
 
+/** Vectors stored for an embedding model other than the configured one. */
+export interface OtherEmbeddingModel {
+  model_key: string;
+  vectors: number;
+}
+
 export interface VectorIndexStatus {
   initialized: boolean;
   embedding_model: string;
@@ -526,7 +636,7 @@ export interface VectorIndexStatus {
   missing_embeddings: number;
   reindex_required: boolean;
   index_type: string | null;
-  other_models: Record<string, unknown>[];
+  other_models: OtherEmbeddingModel[];
 }
 
 export interface AdminStats {
@@ -557,18 +667,169 @@ export interface AdminStats {
   feedback_negative: number;
 }
 
+/* ------------------------------------------------------ logs and traces */
+
+/** `general`: answered from general knowledge because the indexed evidence was insufficient. */
+export type LogStatus = "success" | "no_evidence" | "general" | "error" | "stopped";
+
+export interface RegulationRefTrace {
+  key: string;
+  label: string;
+}
+
+/** `QueryAnalysis.to_dict()` from backend/retrieval/query_understanding.py. */
+export interface QueryAnalysisTrace {
+  original: string;
+  domain: string;
+  intent: string;
+  intents: string[];
+  temporal_mode: "current" | "historical" | string;
+  reference_year: number | null;
+  wants_latest: boolean;
+  regulation_refs: RegulationRefTrace[];
+  article_refs: string[];
+  institutions: string[];
+  document_types: string[];
+  tax_types: string[];
+  topics: string[];
+  keywords: string[];
+  expansions: string[];
+  is_followup: boolean;
+  suggested_domain: string | null;
+  retrieval_query: string;
+  rewritten: boolean;
+  extra: Record<string, unknown>;
+}
+
+/** Ranking features of a candidate; the set of keys depends on the ranker version. */
+export interface CandidateFeatures {
+  relevance?: number;
+  authority?: number;
+  status?: number;
+  metadata?: number;
+  recency?: number;
+  title_match?: number;
+  chunk_prior?: number;
+  keyword_coverage?: number;
+  rerank?: number;
+  [key: string]: number | undefined;
+}
+
+export interface TraceCandidateBrief {
+  chunk_id: string;
+  document_id: string;
+  /** Document number, or the title when it has none. */
+  document: string;
+  location: string;
+  source: string;
+  status: string;
+  vector_similarity: number | null;
+  keyword_score: number | null;
+}
+
+export interface TraceCandidate extends TraceCandidateBrief {
+  vector_rank: number | null;
+  keyword_rank: number | null;
+  identifier_match: boolean;
+  features: CandidateFeatures;
+  score: number | null;
+  rerank_score: number | null;
+  tokens: number;
+  /** First 240 characters of the chunk text. */
+  preview: string;
+}
+
+/** One numbered evidence item sent to the LLM; `text` is null unless context logging is enabled. */
+export interface ContextItem {
+  number: number;
+  chunk_id: string;
+  document: string;
+  location: string;
+  tokens: number;
+  text: string | null;
+  /** Older / amended wording links (absent in logs written before amendment-aware evidence). */
+  amendments?: AmendmentNote[];
+}
+
+export interface RemovedCandidate {
+  chunk_id: string;
+  reason:
+    | "duplicate_text"
+    | "same_article_other_source"
+    | "document_cap"
+    | "token_budget"
+    | "amendment_displaced"
+    | string;
+}
+
+/** A later regulation's wording of an article in (or cited by) the evidence, pulled into the context. */
+export interface AmendmentTrace {
+  regulation_key: string;
+  article: string;
+  trigger: "evidence" | "cited" | string;
+  amending_key: string;
+  relation: string;
+  overlap: number;
+  asked?: boolean;
+  as_of?: number | null;
+  chunks: { chunk_id: string; document: string; source: string; location: string; tokens: number; added: boolean }[];
+  superseded: string[];
+  citing: string[];
+  considered: {
+    regulation_key: string;
+    document: string;
+    source: string;
+    host: string;
+    overlap: number;
+    /** The host label "(mengubah X)" names the target's law, so a rewritten article passes a lower bar. */
+    labelled?: boolean;
+    accepted: boolean;
+  }[];
+}
+
+/** An amended article left without a note: a later regulation may have rewritten it after the accepted one. */
+export interface AmendmentSkip {
+  regulation_key: string;
+  article: string;
+  trigger: string;
+  accepted_key: string;
+  later_key: string;
+  later_overlap: number;
+}
+
+export interface RetrievalTrace {
+  analysis: QueryAnalysisTrace;
+  filters: { domain: string; sources: string[]; document_types: string[]; statuses: string[] };
+  keyword_queries: { tier: string; tsquery: string }[];
+  embedding_model: string;
+  /** Stage timings in milliseconds, e.g. `embed_query_ms`, `total_ms`. */
+  timings: Record<string, number>;
+  vector_candidates: TraceCandidateBrief[];
+  keyword_candidates: TraceCandidateBrief[];
+  ranked: TraceCandidate[];
+  rerank: { provider: string; applied: boolean };
+  removed: RemovedCandidate[];
+  selected: TraceCandidate[];
+  amendments?: AmendmentTrace[];
+  amendments_displaced?: TraceCandidateBrief[];
+  amendments_skipped?: AmendmentSkip[];
+  other_domain_matches: { regulation_key: string; domain: string }[];
+  missing_regulations: string[];
+  is_sufficient: boolean;
+}
+
 export interface LogSummary {
   id: string;
   created_at: string;
   domain: string;
   query: string;
-  status: string;
+  status: LogStatus | string;
   is_sufficient: boolean | null;
   citation_count: number;
   latency_ms: number | null;
   model: string | null;
   estimated_cost: number | null;
-  warnings: unknown[];
+  warnings: string[];
 }
 
 export interface LogPage {
@@ -583,16 +844,19 @@ export interface LogDetail extends LogSummary {
   conversation_id: string | null;
   message_id: string | null;
   retrieval_query: string | null;
-  query_analysis: Record<string, unknown>;
-  candidates: unknown[];
-  final_context: unknown[];
+  /** Empty (`{}`) for turns that failed before the query was analysed. */
+  query_analysis: Partial<QueryAnalysisTrace>;
+  /** The ranked candidates of the retrieval trace. */
+  candidates: TraceCandidate[];
+  final_context: ContextItem[];
   context_tokens: number;
   embedding_model: string | null;
   reranker: string | null;
-  stage_latency: Record<string, unknown>;
+  /** Pipeline stage and retrieval timings in milliseconds. */
+  stage_latency: Record<string, number>;
   input_tokens: number | null;
   output_tokens: number | null;
-  cited_chunk_ids: unknown[];
+  cited_chunk_ids: string[];
   answer: string | null;
   error: string | null;
 }
@@ -606,7 +870,7 @@ export interface DebugRetrieveRequest {
 }
 
 export interface DebugRetrieveResponse {
-  trace: Record<string, unknown>;
+  trace: RetrievalTrace;
   evidence: Citation[];
   prompt: string | null;
   is_sufficient: boolean;
