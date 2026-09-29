@@ -30,6 +30,8 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ragfinance}:${POSTGRES_PASSWORD:-ragfinance}@db:5432/${POSTGRES_DB:-ragfinance}
       STORAGE_DIR: /app/data/files
+      # EMBEDDING_PROVIDER=fastembed: the model is downloaded once into the backend_data volume.
+      EMBEDDING_CACHE_DIR: /app/data/models
     depends_on:
       db:
         condition: service_healthy

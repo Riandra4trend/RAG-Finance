@@ -1,4 +1,5 @@
 import logging
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -42,10 +43,24 @@ async def _startup(container: Container) -> None:
         interrupted = await container.ingestion.mark_interrupted_jobs()
         if interrupted:
             logger.warning("ingestion_jobs_interrupted", extra={"count": interrupted})
+        container.ingestion.schedule_stale_check()
     except Exception:
         logger.exception("startup_tasks_failed", extra={"detail": "Have the migrations been applied?"})
     if not settings.auth_enabled:
         logger.warning("auth_disabled", extra={"detail": "AUTH_ENABLED=false: every request is a local admin."})
+
+
+def _warm_up_embeddings(container: Container) -> threading.Thread | None:
+    """Load a local embedding model in the background (the first start downloads it), so the
+    first question does not wait for it. Never blocks or fails the start-up."""
+    warm_up = getattr(container.embedder, "warm_up", None)
+    if container.settings.embedding_provider != "fastembed" or warm_up is None:
+        return None
+    try:
+        return warm_up()
+    except Exception:
+        logger.exception("embedding_warm_up_failed")
+        return None
 
 
 def create_app(settings: Settings | None = None, *, container: Container | None = None) -> FastAPI:
@@ -55,6 +70,7 @@ def create_app(settings: Settings | None = None, *, container: Container | None 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.container = container or build_container(settings)
+        _warm_up_embeddings(app.state.container)
         await _startup(app.state.container)
         yield
         await app.state.container.database.dispose()

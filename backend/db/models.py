@@ -9,6 +9,7 @@ Entity overview::
     ingestion_jobs ─< ingestion_errors
     retrieval_logs (append-only RAG observability)
     embedding_models (which vector index belongs to which embedding model)
+    embedding_cache (vectors embedded before their document is indexed)
 
 A *document* is the stable identity of one regulation record at one source (e.g. BI
 JDIH ``PeraturanID=12401``). Each time the official file changes, a new
@@ -286,6 +287,22 @@ class ChunkEmbedding(Base):
         ForeignKey("document_chunks.id", ondelete="CASCADE"), primary_key=True
     )
     model_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    embedding = mapped_column(Vector(), nullable=False)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class EmbeddingCacheEntry(Base):
+    """Vectors of chunk texts whose document is not indexed yet.
+
+    Written after every successful embedding request and deleted once the document's
+    chunks are persisted, so a quota stop or a failure never throws away embedding quota
+    already spent: the next run reuses these vectors by content hash.
+    """
+
+    __tablename__ = "embedding_cache"
+
+    model_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    content_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     embedding = mapped_column(Vector(), nullable=False)
     created_at: Mapped[datetime] = _created_at()
 

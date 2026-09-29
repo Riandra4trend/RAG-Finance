@@ -1,3 +1,4 @@
-# Optional: local (no-API) embeddings and cross-encoder reranking.
-# CPU inference is slow for large corpora; prefer an embedding API for full indexing.
-fastembed>=0.4
+# Local (no-API, no-quota) embeddings and cross-encoder reranking on the CPU (ONNX Runtime).
+# Installed in the Docker image. EMBEDDING_PROVIDER=fastembed downloads the model once into
+# EMBEDDING_CACHE_DIR (intfloat/multilingual-e5-large: about 2.2 GB).
+fastembed>=0.8.1,<0.9

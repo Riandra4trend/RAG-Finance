@@ -4,18 +4,21 @@ FROM python:3.12-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    HF_HUB_DISABLE_SHARED_BLOBS=1
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-ind tesseract-ocr-eng ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY backend/requirements.txt backend/requirements.txt
-RUN pip install -r backend/requirements.txt
+# requirements-local-ml.txt: local embeddings (fastembed / ONNX Runtime, CPU). Models are
+# downloaded at run time into EMBEDDING_CACHE_DIR (/app/data/models in docker-compose.yml).
+COPY backend/requirements.txt backend/requirements-local-ml.txt backend/
+RUN pip install -r backend/requirements.txt -r backend/requirements-local-ml.txt
 
 COPY backend backend
-RUN useradd --create-home --uid 10001 app && mkdir -p /app/data/files && chown -R app:app /app
+RUN useradd --create-home --uid 10001 app && mkdir -p /app/data/files /app/data/models && chown -R app:app /app
 USER app
 
 EXPOSE 8000
