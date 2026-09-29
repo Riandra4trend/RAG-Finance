@@ -24,7 +24,7 @@ from typing import Any
 
 from backend.config.settings import get_settings
 from backend.db.session import get_database
-from backend.embeddings import create_embedder
+from backend.embeddings import EmbeddingError, create_embedder
 from backend.evaluation.metrics import CaseResult, aggregate
 from backend.ingestion import status as st
 from backend.llm.openrouter import OpenRouterClient
@@ -116,6 +116,8 @@ def score_retrieval(case: dict[str, Any], result: RetrievalResult, analysis, k: 
         suggested_domain_ok=suggested_ok,
         latency_ms=latency,
         top_keys=top_keys[:5],
+        # Query embedding failed: scored on keyword search only (not the configured model).
+        vector_unavailable=bool(result.trace.get("timings", {}).get("vector_unavailable")),
     )
 
 
@@ -143,6 +145,7 @@ async def score_answer(
         "citation_validity": 1.0 - len(check.invalid_numbers) / marker_count,
         "citation_correctness": correctness,
         "unverified_references": check.unverified_references,
+        "refused": check.is_refusal,
         "must_mention_coverage": (sum(1 for term in must if term in check.answer.lower()) / len(must)) if must else None,
         "input_tokens": response.usage.prompt_tokens if response.usage else None,
         "output_tokens": response.usage.completion_tokens if response.usage else None,
@@ -188,7 +191,15 @@ async def main() -> None:
         settings=settings, database=database, embedder=embedder, reranker=create_reranker(settings, client)
     )
     if args.mode == "full" and not client.is_configured:
-        raise SystemExit("--mode full needs OPENROUTER_API_KEY.")
+        raise SystemExit("--mode full needs GEMINI_API_KEY or OPENROUTER_API_KEY.")
+    ensure_loaded = getattr(embedder, "ensure_loaded", None)
+    if ensure_loaded is not None:
+        # A local model loads (or downloads) first; meanwhile queries would give up after
+        # EMBEDDING_QUERY_MAX_WAIT_SECONDS and be scored on keyword search only.
+        try:
+            await asyncio.to_thread(ensure_loaded)
+        except EmbeddingError as exc:
+            raise SystemExit(f"The embedding model could not be loaded: {exc.message}") from exc
 
     results: list[CaseResult] = []
     for case in load_cases(args.dataset, args.category):
@@ -209,10 +220,11 @@ async def main() -> None:
                 latency_ms=round((time.perf_counter() - started) * 1000, 1), error=f"{type(exc).__name__}: {exc}",
             )
         results.append(outcome)
-        flag = "OK " if outcome.sufficiency_correct and outcome.hit_at_k is not False else "!! "
+        ok = outcome.sufficiency_correct and outcome.hit_at_k is not False and not outcome.vector_unavailable
         print(
-            f"{flag}{outcome.id:22} sufficient={str(outcome.is_sufficient):5} hit@{args.k}={outcome.hit_at_k} "
-            f"rr={outcome.reciprocal_rank} top={outcome.top_keys[:3]}"
+            f"{'OK ' if ok else '!! '}{outcome.id:22} sufficient={str(outcome.is_sufficient):5} "
+            f"hit@{args.k}={outcome.hit_at_k} rr={outcome.reciprocal_rank} top={outcome.top_keys[:3]}"
+            + (" NO-VECTOR-SEARCH" if outcome.vector_unavailable else "")
             + (f" ERROR {outcome.error}" if outcome.error else "")
         )
 
@@ -223,7 +235,7 @@ async def main() -> None:
         "k": args.k,
         "embedding_model": embedder.model_key,
         "reranker": service.reranker.name,
-        "llm_model": settings.openrouter_model if args.mode == "full" else None,
+        "llm_model": settings.llm_default_model if args.mode == "full" else None,
         "summary": summary,
         "cases": [result.__dict__ for result in results],
     }

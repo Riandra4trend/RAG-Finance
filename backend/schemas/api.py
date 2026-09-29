@@ -31,6 +31,7 @@ class AppConfig(ApiModel):
     models: list[str]
     default_model: str
     llm_configured: bool
+    general_knowledge_fallback: bool
     embedding_model: str
     reranker: str
     ocr_available: bool
@@ -73,6 +74,7 @@ class ChatResponse(ApiModel):
     conversation_id: uuid.UUID
     message_id: uuid.UUID
     answer: str
+    answer_mode: Literal["grounded", "general", "no_answer"]
     citations: list[dict[str, Any]]
     warnings: list[str]
     unverified_references: list[str]

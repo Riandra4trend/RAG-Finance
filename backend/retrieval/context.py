@@ -40,10 +40,16 @@ def keyword_coverage(candidate: Candidate, keywords: list[str]) -> float:
     words = [word for word in keywords if word not in STOPWORDS and not word.isdigit()]
     if not words:
         return 0.0
-    haystack = f"{candidate.heading} {candidate.text}".lower()
-    stems = {light_stem(token) for token in _WORD.findall(haystack)}
-    hits = sum(1 for word in words if light_stem(word) in stems or word in haystack)
+    tokens, stems = _vocabulary(candidate)
+    hits = sum(1 for word in words if word in tokens or light_stem(word) in stems)
     return hits / len(words)
+
+
+def _vocabulary(candidate: Candidate) -> tuple[set[str], set[str]]:
+    """Whole words (and their stems) of a chunk. Matching whole words only keeps "ti" out
+    of "ditetapkan" and "efek" out of "efektif"."""
+    tokens = set(_WORD.findall(f"{candidate.heading} {candidate.text}".lower()))
+    return tokens, {light_stem(token) for token in tokens}
 
 
 @dataclass
@@ -108,33 +114,57 @@ def number_evidence(selected: list[Candidate]) -> list[Evidence]:
     return evidence
 
 
-def concept_coverage(candidate: Candidate, concepts: list[list[list[str]]]) -> float:
-    """Share of query concepts present in the chunk; a concept counts when any of its
+def concept_hits(candidate: Candidate, concepts: list[list[list[str]]]) -> list[bool]:
+    """Per query concept: is it present in the chunk? A concept counts when any of its
     glossary equivalents appears (so "governance" is satisfied by "tata kelola")."""
-    if not concepts:
-        return 0.0
-    haystack = f"{candidate.heading} {candidate.text}".lower()
-    stems = {light_stem(token) for token in _WORD.findall(haystack)}
+    tokens, stems = _vocabulary(candidate)
 
     def present(words: list[str]) -> bool:
-        return all(light_stem(word) in stems or word in haystack for word in words)
+        return all(word in tokens or light_stem(word) in stems for word in words)
 
-    hits = sum(1 for concept in concepts if any(present(alternative) for alternative in concept))
-    return hits / len(concepts)
+    return [any(present(alternative) for alternative in concept) for concept in concepts]
+
+
+def concept_coverage(candidate: Candidate, concepts: list[list[list[str]]]) -> float:
+    """Share of query concepts present in the chunk."""
+    if not concepts:
+        return 0.0
+    return sum(concept_hits(candidate, concepts)) / len(concepts)
 
 
 def is_sufficient(selected: list[Candidate], analysis: QueryAnalysis, *, settings: Settings) -> bool:
-    """Is there plausible evidence to answer from? (Otherwise: explicit no-answer.)"""
+    """Is there plausible evidence to answer from? (Otherwise: explicit no-answer.)
+
+    Vector similarity alone cannot tell relevant from unrelated chunks (with some embedding
+    models every chunk scores ~0.55-0.62), so a similar chunk must also cover the query's
+    concepts. When the question names glossary topics (keyword_concepts lists them first),
+    half of the topics must be present: generic words shared with unrelated regulations
+    ("pajak", "bulan") are not enough.
+    """
     from backend.retrieval.query_understanding import keyword_concepts
 
     concepts = [concept for concept in keyword_concepts(analysis, analysis.original) if not concept[0][0].isdigit()]
+    n_topic = min(len(analysis.topics), len(concepts))
     for candidate in selected:
-        candidate.features["keyword_coverage"] = round(concept_coverage(candidate, concepts), 3)
+        hits = concept_hits(candidate, concepts)
+        candidate.features["keyword_coverage"] = round(sum(hits) / len(concepts), 3) if concepts else 0.0
+        if n_topic:
+            candidate.features["topic_coverage"] = round(sum(hits[:n_topic]) / n_topic, 3)
+    min_similarity = settings.retrieval_min_similarity
+    if not concepts:
+        # Nothing distinctive to match (e.g. "apa itu pajak?"): rely on the similarity floor.
+        return any(
+            candidate.identifier_match or (candidate.vector_similarity or 0.0) >= min_similarity
+            for candidate in selected
+        )
     for candidate in selected:
         coverage = candidate.features["keyword_coverage"]
         if candidate.identifier_match:
             return True
-        if (candidate.vector_similarity or 0.0) >= settings.retrieval_min_similarity and coverage >= 0.34:
+        if (candidate.vector_similarity or 0.0) >= min_similarity and (
+            (n_topic and candidate.features["topic_coverage"] >= 0.5 and coverage >= 0.25)
+            or (not n_topic and coverage >= 0.34)
+        ):
             return True
         if len(concepts) >= 2 and coverage >= 0.6:
             return True

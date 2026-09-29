@@ -159,7 +159,14 @@ async def test_stream_chat_error_payload_and_http_errors() -> None:
         [c async for c in llm_client(invalid_json).stream_chat([ChatMessage(role="user", content="x")])]
 
 
-async def test_complete_chat() -> None:
+async def test_complete_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    import backend.llm.openrouter as module
+
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(module.asyncio, "sleep", no_sleep)
+
     def handler(request: httpx.Request) -> httpx.Response:
         assert json.loads(request.content)["stream"] is False
         return httpx.Response(200, json={

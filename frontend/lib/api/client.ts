@@ -26,6 +26,8 @@ export class ApiError extends Error {
   readonly stage: string | null;
   readonly suggestedAction: string | null;
   readonly requestId: string | null;
+  /** Structured context from the error envelope, e.g. `{ job_id, job_type }` on an ingestion 409. */
+  readonly details: Record<string, unknown> | null;
 
   constructor(options: {
     code: string;
@@ -34,6 +36,7 @@ export class ApiError extends Error {
     stage?: string | null;
     suggestedAction?: string | null;
     requestId?: string | null;
+    details?: Record<string, unknown> | null;
   }) {
     super(options.message);
     this.name = "ApiError";
@@ -42,6 +45,7 @@ export class ApiError extends Error {
     this.stage = options.stage ?? null;
     this.suggestedAction = options.suggestedAction ?? null;
     this.requestId = options.requestId ?? null;
+    this.details = options.details ?? null;
   }
 }
 
@@ -60,7 +64,7 @@ function isEnvelope(value: unknown): value is ApiErrorEnvelope {
 /** Convert a non-2xx response body into an `ApiError`, tolerating non-JSON bodies. */
 export function errorFromResponse(status: number, body: unknown): ApiError {
   if (isEnvelope(body)) {
-    const { code, message, stage, suggested_action, request_id } = body.error;
+    const { code, message, stage, suggested_action, request_id, details } = body.error;
     return new ApiError({
       code: code || `http_${status}`,
       message: message.trim() || fallbackMessage(status),
@@ -68,6 +72,7 @@ export function errorFromResponse(status: number, body: unknown): ApiError {
       stage,
       suggestedAction: suggested_action,
       requestId: request_id,
+      details,
     });
   }
   return new ApiError({ code: `http_${status}`, message: fallbackMessage(status), status });

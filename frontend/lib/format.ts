@@ -53,3 +53,33 @@ export function formatCost(value: number | null | undefined): string {
 export function formatPercent(value: number | null | undefined): string {
   return value == null ? "—" : `${(value * 100).toFixed(1)}%`;
 }
+
+export function formatScore(value: number | null | undefined, digits = 3): string {
+  return value == null || Number.isNaN(value) ? "—" : value.toFixed(digits);
+}
+
+/** Human duration: "12 s", "3 min 05 s", "1 h 02 min". */
+export function formatDuration(ms: number | null | undefined): string {
+  if (ms == null || Number.isNaN(ms)) return "—";
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const pad = (value: number) => String(value).padStart(2, "0");
+  if (totalSeconds < 60) return `${totalSeconds} s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  if (minutes < 60) return `${minutes} min ${pad(totalSeconds % 60)} s`;
+  return `${Math.floor(minutes / 60)} h ${pad(minutes % 60)} min`;
+}
+
+/**
+ * Milliseconds from `fromIso` to `toIso`, or to `nowMs` while `toIso` is empty (a running job).
+ * The caller passes the current time: reading the clock during render breaks the purity rule.
+ */
+export function elapsedMs(
+  fromIso: string | null | undefined,
+  toIso: string | null | undefined,
+  nowMs: number,
+): number | null {
+  const from = parse(fromIso);
+  if (!from) return null;
+  const to = parse(toIso);
+  return Math.max(0, (to ? to.getTime() : nowMs) - from.getTime());
+}

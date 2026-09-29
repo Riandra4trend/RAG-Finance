@@ -117,6 +117,75 @@ Ditetapkan di Jakarta
 pada tanggal 2 Februari 2026
 """
 
+# A law and a later omnibus that restates one of its articles (the way UU HPP restates
+# Pasal 17 of UU PPh), next to the same article number of another law and its own articles.
+AMENDED_LAW_TEXT = """UNDANG-UNDANG REPUBLIK INDONESIA
+NOMOR 90 TAHUN 2008
+TENTANG
+PAJAK KONTRIBUSI USAHA
+DENGAN RAHMAT TUHAN YANG MAHA ESA
+PRESIDEN REPUBLIK INDONESIA,
+Menimbang : a. bahwa perlu mengatur pajak kontribusi usaha;
+MEMUTUSKAN:
+Menetapkan : UNDANG-UNDANG TENTANG PAJAK KONTRIBUSI USAHA.
+BAB I
+KETENTUAN UMUM
+Pasal 1
+Pajak kontribusi usaha adalah pajak yang dikenakan atas laba kena pajak wajib pajak badan dalam negeri dan bentuk usaha tetap.
+Pasal 2
+Subjek pajak kontribusi usaha adalah wajib pajak badan dalam negeri dan bentuk usaha tetap yang menjalankan usaha di Indonesia.
+BAB II
+TARIF PAJAK KONTRIBUSI USAHA
+Pasal 3
+(1) Tarif pajak kontribusi usaha yang diterapkan atas laba kena pajak bagi wajib pajak badan dalam negeri dan bentuk usaha tetap adalah sebesar 28% (dua puluh delapan persen).
+(2) Tarif sebagaimana dimaksud pada ayat (1) diturunkan menjadi 25% (dua puluh lima persen) yang mulai berlaku sejak tahun pajak 2010.
+(3) Wajib pajak badan dalam negeri yang berbentuk perseroan terbuka dengan saham yang diperdagangkan di bursa efek dapat memperoleh tarif 5% (lima persen) lebih rendah.
+BAB III
+KETENTUAN PENUTUP
+Pasal 4
+Undang-Undang ini mulai berlaku pada tanggal 1 Januari 2009.
+Disahkan di Jakarta
+pada tanggal 23 September 2008
+"""
+
+AMENDING_LAW_TEXT = """UNDANG-UNDANG REPUBLIK INDONESIA
+NOMOR 5 TAHUN 2021
+TENTANG
+HARMONISASI PAJAK CONTOH
+DENGAN RAHMAT TUHAN YANG MAHA ESA
+PRESIDEN REPUBLIK INDONESIA,
+Menimbang : a. bahwa perlu menyelaraskan beberapa undang-undang perpajakan;
+MEMUTUSKAN:
+Menetapkan : UNDANG-UNDANG TENTANG HARMONISASI PAJAK CONTOH.
+BAB I
+KETENTUAN UMUM
+Pasal 1
+Undang-Undang ini menyelaraskan pajak kontribusi usaha dan bea dokumen.
+BAB II
+PAJAK KONTRIBUSI USAHA
+Pasal 2
+Beberapa ketentuan dalam Undang-Undang Nomor 90 Tahun 2008 tentang Pajak Kontribusi Usaha diubah sebagai berikut:
+1. Ketentuan Pasal 3 diubah sehingga berbunyi sebagai berikut:
+Pasal 3
+(1) Tarif pajak kontribusi usaha yang diterapkan atas laba kena pajak bagi wajib pajak badan dalam negeri dan bentuk usaha tetap adalah sebesar 22% (dua puluh dua persen) yang mulai berlaku pada tahun pajak 2022.
+(2) Tarif sebagaimana dimaksud pada ayat (1) dapat diubah dengan Peraturan Pemerintah.
+(3) Wajib pajak badan dalam negeri yang berbentuk perseroan terbuka dengan saham yang diperdagangkan di bursa efek dapat memperoleh tarif 3% (tiga persen) lebih rendah.
+BAB III
+BEA DOKUMEN
+Pasal 3
+Beberapa ketentuan dalam Undang-Undang Nomor 91 Tahun 2009 tentang Bea Dokumen diubah sebagai berikut:
+1. Ketentuan Pasal 3 diubah sehingga berbunyi sebagai berikut:
+Pasal 3
+(1) Bea dokumen dipungut atas setiap akta notaris dan surat perjanjian dengan nominal tetap Rp10.000,00 (sepuluh ribu rupiah) per lembar.
+(2) Bea dokumen terutang pada saat akta ditandatangani oleh para pihak.
+BAB IV
+KETENTUAN PENUTUP
+Pasal 4
+Undang-Undang ini mulai berlaku pada tanggal diundangkan.
+Disahkan di Jakarta
+pada tanggal 29 Oktober 2021
+"""
+
 KEP_TEXT = """KEPUTUSAN MENTERI KEUANGAN REPUBLIK INDONESIA
 NOMOR 100/KMK.03/2026
 TENTANG

@@ -1,4 +1,4 @@
-import type { AnalysisEvent, Citation, Message, PipelineStage } from "@/types/api";
+import type { AnalysisEvent, AnswerMode, Citation, Message, PipelineStage } from "@/types/api";
 
 export type AssistantStatus = "streaming" | "complete" | "error" | "stopped";
 
@@ -22,6 +22,8 @@ export interface AssistantItem {
   citations: Citation[];
   nearMisses: Citation[];
   isSufficient: boolean | null;
+  /** From the API; null on messages saved before answer modes existed (see `resolveAnswerMode`). */
+  answerMode: AnswerMode | null;
   warnings: string[];
   unverifiedReferences: string[];
   status: AssistantStatus;
@@ -50,6 +52,7 @@ export interface LiveTurnView {
   sources: Citation[];
   nearMisses: Citation[];
   isSufficient: boolean | null;
+  answerMode: AnswerMode | null;
   answer: string;
   done: { warnings: string[]; unverified_references: string[]; model: string | null } | null;
   error: { message: string; stage?: string | null; suggested_action?: string | null } | null;
@@ -58,6 +61,19 @@ export interface LiveTurnView {
 
 function asArray<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
+}
+
+const ANSWER_MODES: readonly AnswerMode[] = ["grounded", "general", "no_answer"];
+
+function asAnswerMode(value: unknown): AnswerMode | null {
+  return ANSWER_MODES.includes(value as AnswerMode) ? (value as AnswerMode) : null;
+}
+
+/** How to present an answer. Messages saved before `answer_mode` existed fall back to `is_sufficient`. */
+export function resolveAnswerMode(item: Pick<AssistantItem, "answerMode" | "isSufficient">): AnswerMode | null {
+  if (item.answerMode) return item.answerMode;
+  if (item.isSufficient === false) return "no_answer";
+  return item.isSufficient === true ? "grounded" : null;
 }
 
 function fromMessage(message: Message): ThreadItem {
@@ -73,6 +89,7 @@ function fromMessage(message: Message): ThreadItem {
     citations: asArray<Citation>(message.citations),
     nearMisses: asArray<Citation>(meta.near_misses),
     isSufficient: typeof meta.is_sufficient === "boolean" ? meta.is_sufficient : null,
+    answerMode: asAnswerMode(meta.answer_mode),
     warnings: asArray<string>(meta.warnings),
     unverifiedReferences: asArray<string>(meta.unverified_references),
     status,
@@ -97,7 +114,10 @@ function fromMessage(message: Message): ThreadItem {
 export function buildThread(messages: Message[], turn: LiveTurnView | null): ThreadItem[] {
   let persisted = messages;
   if (turn) {
-    const liveIds = new Set([turn.userMessageId, turn.assistantMessageId].filter(Boolean));
+    // A regenerate turn reuses the saved question (the server sends its id), so it stays in the thread.
+    const liveIds = new Set(
+      [turn.regenerate ? null : turn.userMessageId, turn.assistantMessageId].filter(Boolean),
+    );
     persisted = persisted.filter((message) => !liveIds.has(message.id));
     if (turn.regenerate) {
       let lastUser = -1;
@@ -121,6 +141,7 @@ export function buildThread(messages: Message[], turn: LiveTurnView | null): Thr
       citations: turn.sources,
       nearMisses: turn.nearMisses,
       isSufficient: turn.isSufficient,
+      answerMode: turn.answerMode,
       warnings: turn.done?.warnings ?? [],
       unverifiedReferences: turn.done?.unverified_references ?? [],
       status,

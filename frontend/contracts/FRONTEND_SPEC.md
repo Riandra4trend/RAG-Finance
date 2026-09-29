@@ -41,7 +41,9 @@ frontend; the only env var is `NEXT_PUBLIC_API_BASE_URL`.
   `role === "admin"`.
 * App config: `GET /api/config` → domains (with labels and suggested questions), allowed
   models + default model, `llm_configured`, `embedding_model`, `reranker`, `ocr_available`,
-  `max_upload_mb`, `allowed_upload_extensions`, `auth_enabled`.
+  `max_upload_mb`, `allowed_upload_extensions`, `auth_enabled`, `general_knowledge_fallback`
+  (the setting: unanswerable questions get a labelled general answer when it is true *and*
+  `llm_configured` is true, see "Answer modes").
 
 ### Endpoints
 
@@ -84,13 +86,29 @@ an `AbortController` for **Stop generating**. Events (each `event: <name>` + one
 | `status` | `{stage: "understanding"\|"retrieving"\|"generating"\|"validating", message}` (Indonesian labels) |
 | `analysis` | `{intent, temporal_mode: "current"\|"historical", retrieval_query, rewritten, regulations[], articles[], suggested_domain}` |
 | `sources` | `{sources: Citation[], is_sufficient: bool, near_misses: Citation[]}` — evidence before generation |
+| `answer_mode` | `{mode: "general"\|"no_answer", reason: "insufficient_evidence"\|"evidence_not_relevant"}` — precedes the text of a non-grounded answer: **discard any text streamed so far**, then append the following tokens (a general answer can replace a streamed refusal) |
 | `token` | `{text}` — append to the answer |
-| `done` | `{conversation_id, message_id, answer, citations: Citation[], warnings: string[], unverified_references: string[], is_sufficient, near_misses, model, usage, cost, latency_ms, retrieval_log_id}` — **replace** the streamed text with `answer` (the server removes invalid citation markers) |
-| `error` | `{code, message, stage?, suggested_action?}` — e.g. `llm_unavailable` when `OPENROUTER_API_KEY` is missing |
+| `done` | `{conversation_id, message_id, answer, answer_mode: "grounded"\|"general"\|"no_answer", citations: Citation[], warnings: string[], unverified_references: string[], is_sufficient, near_misses, model, usage, cost, latency_ms, retrieval_log_id}` — **replace** the streamed text with `answer` (the server removes invalid citation markers) |
+| `error` | `{code, message, stage?, suggested_action?}` — e.g. `llm_unavailable` when no LLM key (`GEMINI_API_KEY` or `OPENROUTER_API_KEY`) is set |
 
-**No-evidence answers**: when `is_sufficient` is false the answer starts with
-"Saya belum menemukan dasar hukum yang cukup…". Render this state distinctly (not as an
-error) and show `near_misses` as "Closest sources found (may not answer the question)".
+**Answer modes**: `done.answer_mode` (stored as `meta.answer_mode` + `meta.answer_mode_reason`
+on assistant messages; for older messages without it, derive `no_answer` from
+`is_sufficient: false` and `grounded` from `true`) decides how an answer is presented.
+`is_sufficient` keeps its retrieval meaning (did the evidence pass the gate).
+
+* `grounded` — default rendering: cited answer, citation chips, Sources panel.
+* `no_answer` — the answer starts with "Saya belum menemukan dasar hukum yang cukup…": either
+  the deterministic no-evidence answer (no LLM call) or the model's own refusal while
+  `is_sufficient` is true. Render it distinctly (not as an error, no missing-citation warning)
+  and show `near_misses` as "Closest sources found (may not answer the question)".
+* `general` — only when `GENERAL_KNOWLEDGE_FALLBACK=true` (`/api/config`
+  `general_knowledge_fallback`). The answer starts with a server-added blockquote whose first
+  line is "**Jawaban umum — belum diverifikasi dengan dokumen resmi yang terindeks.**"; it has
+  no `[n]` markers, `citations` is empty and `unverified_references` lists the regulations it
+  names. Show an amber banner "General answer, not verified against the indexed official
+  documents" (with the regulations to check), a "General answer · unverified" badge, and
+  `near_misses` as "Closest sources found (not used by the general answer)". Never style the
+  missing citations as a warning.
 
 ### Citation object
 
@@ -147,14 +165,27 @@ Menyusun jawaban → Memvalidasi rujukan"), markdown + code highlighting, citati
 Sources panel (right side on desktop, sheet/drawer on mobile) with citation cards and a
 source preview (full chunk text, location, page, status, relations, open-official-document
 button), conversation history, rename/delete/new, loading skeletons, retry on error,
-regenerate, copy answer, feedback (thumbs up/down + optional comment), suggested questions
+regenerate, copy (see below), feedback (thumbs up/down + optional comment), suggested questions
 per domain (from `/api/config`), **domain selector** (Finance / Keuangan vs Tax /
 Perpajakan — show clearly which domain an answer searched; changing domain mid-conversation
 is allowed and applies to the next question), **model selector** (only if more than one
 model), warnings from `done.warnings` (e.g. unverified references) shown as a subtle notice
 under the answer, "Stop generating" (Esc), Enter to send / Shift+Enter newline,
 Cmd/Ctrl+K new chat. When `llm_configured` is false show a clear banner: answers need
-`OPENROUTER_API_KEY`; retrieval still works (sources are shown).
+`GEMINI_API_KEY` or `OPENROUTER_API_KEY`; retrieval still works (sources are shown).
+
+**Copy**: every answer with text (including stopped or failed partial answers) has Copy; each
+question has an icon Copy; the conversation header has "Copy conversation". Copied text is
+plain text that keeps the answer's markdown and `[n]` markers and appends a numbered
+"Sumber:" list (document, location, page, status, official link) for the cited sources; the
+conversation copy writes the title, then "Pertanyaan:" / "Jawaban (domain · model):" blocks
+separated by `---` (labels in Indonesian, like the content). Copy must work on plain-http
+origins (Clipboard API with a `document.execCommand("copy")` fallback), show "Copied"
+feedback, and on failure tell the user to select the text and press Ctrl+C. Manual
+selection must stay clean and visible: citation chips paste as `[n]`; button labels, the
+answer header, pipeline steps and screen-reader-only helper text are `user-select: none`;
+the selection highlight is visible on every surface, including the primary-colored
+question bubble; auto-scroll pauses while the reader selects text in the transcript.
 
 ## 5. Admin UX requirements
 

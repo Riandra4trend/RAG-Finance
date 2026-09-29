@@ -4,7 +4,7 @@ To add a source: implement a ``SourceCrawler`` in ``backend/sources/<name>.py``,
 its ``DEFINITION`` and add it to ``_CRAWLED`` below. Enable it with ``SOURCES_ENABLED``.
 """
 
-from backend.sources import bi_jdih, djp_peraturan, ojk_regulasi, sikepo
+from backend.sources import bi_jdih, djp_peraturan, jdih_kemenkeu, ojk_regulasi, sikepo
 from backend.sources.base import SourceDefinition
 from backend.sources.upload import UPLOAD_DEFINITIONS
 
@@ -13,6 +13,7 @@ _CRAWLED: tuple[SourceDefinition, ...] = (
     ojk_regulasi.DEFINITION,
     sikepo.DEFINITION,
     djp_peraturan.DEFINITION,
+    jdih_kemenkeu.DEFINITION,
 )
 
 SOURCES: dict[str, SourceDefinition] = {

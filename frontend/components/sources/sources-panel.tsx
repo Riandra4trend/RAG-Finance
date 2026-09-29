@@ -7,7 +7,7 @@ import { CitationCard } from "@/components/sources/citation-card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/states";
 import { partitionCitations } from "@/lib/citations";
-import type { AssistantItem } from "@/lib/chat-thread";
+import { resolveAnswerMode, type AssistantItem } from "@/lib/chat-thread";
 import type { Citation } from "@/types/api";
 
 export interface CitationHighlight {
@@ -46,7 +46,9 @@ export function SourcesPanel({ item, domainLabel, highlight, onPreview }: Source
 
   const { cited, other } = partitionCitations(item.citations);
   const streamingWithoutSources = item.status === "streaming" && item.citations.length === 0 && item.nearMisses.length === 0;
-  const insufficient = item.isSufficient === false;
+  const mode = resolveAnswerMode(item);
+  // Closest sources explain what was found when the answer is not grounded in cited evidence.
+  const showNearMisses = (mode === "no_answer" || mode === "general") && item.nearMisses.length > 0;
 
   const renderCards = (list: Citation[]) => (
     <ul className="space-y-3">
@@ -100,10 +102,12 @@ export function SourcesPanel({ item, domainLabel, highlight, onPreview }: Source
         </section>
       ) : null}
 
-      {insufficient && item.nearMisses.length > 0 ? (
+      {showNearMisses ? (
         <section aria-labelledby="sources-near" className="space-y-2">
           <h3 id="sources-near" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Closest sources found (may not answer the question)
+            {mode === "general"
+              ? "Closest sources found (not used by the general answer)"
+              : "Closest sources found (may not answer the question)"}
           </h3>
           <ul className="space-y-3">
             {item.nearMisses.map((citation) => (
@@ -115,14 +119,16 @@ export function SourcesPanel({ item, domainLabel, highlight, onPreview }: Source
         </section>
       ) : null}
 
-      {!streamingWithoutSources && item.citations.length === 0 && (!insufficient || item.nearMisses.length === 0) ? (
+      {!streamingWithoutSources && item.citations.length === 0 && !showNearMisses ? (
         <EmptyState
           icon={<SearchX />}
           title="No sources for this answer"
           description={
-            item.status === "streaming"
-              ? "Still searching official sources…"
-              : "No official document passed the evidence threshold for this question."
+            mode === "general"
+              ? "No indexed official document answered this question; the answer is general knowledge."
+              : item.status === "streaming"
+                ? "Still searching official sources…"
+                : "No official document passed the evidence threshold for this question."
           }
         />
       ) : null}

@@ -41,7 +41,10 @@ export function CitationChip({ citation, onSelect }: CitationChipProps) {
             : "border-accent/30 bg-accent/10 text-accent hover:bg-accent/20",
         )}
       >
+        {/* The hidden brackets make a copied "ayat (1)[1][2]" read as markers, not as "ayat (1)12". */}
+        <span className="sr-only">[</span>
         {citation.number}
+        <span className="sr-only">]</span>
       </button>
     </Tooltip>
   );

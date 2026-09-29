@@ -27,8 +27,9 @@ async def app_config(container: Container = Depends(get_container)) -> AppConfig
             for domain in DOMAINS.values()
         ],
         models=settings.available_models,
-        default_model=settings.openrouter_model,
+        default_model=settings.llm_default_model,
         llm_configured=container.llm.is_configured,
+        general_knowledge_fallback=settings.general_knowledge_fallback,
         embedding_model=container.embedder.model_key,
         reranker=container.reranker.name,
         ocr_available=container.ocr_available,

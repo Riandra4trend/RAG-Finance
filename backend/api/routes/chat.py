@@ -43,7 +43,7 @@ async def chat_stream(
     user: CurrentUser = Depends(get_current_user),
     container: Container = Depends(get_container),
 ) -> StreamingResponse:
-    """Server-Sent Events: conversation, status, analysis, sources, token*, done | error."""
+    """Server-Sent Events: conversation, status, analysis, sources, [answer_mode], token*, done | error."""
     chat_input = _prepare(body, request, user, container)
 
     async def events() -> AsyncIterator[str]:

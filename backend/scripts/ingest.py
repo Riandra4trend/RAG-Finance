@@ -6,6 +6,15 @@ Examples::
     python -m backend.scripts.ingest initialize --sources bi_jdih ojk_regulasi --limit 25
     python -m backend.scripts.ingest retry_failed
     python -m backend.scripts.ingest update --full-scan      # also detects removed documents
+
+Tax first on a quota-limited embedding key (e.g. the Gemini free tier, about 1,000 texts
+a day): retry what failed, then crawl DJP before the other sources. ``--wait-for-quota``
+sleeps until the daily quota resets (midnight Pacific) instead of stopping, so an
+unattended crawl continues by itself day after day::
+
+    python -m backend.scripts.ingest retry_failed
+    python -m backend.scripts.ingest initialize --sources djp_peraturan --wait-for-quota
+    python -m backend.scripts.ingest initialize --wait-for-quota
 """
 
 import argparse
@@ -32,9 +41,16 @@ async def main() -> None:
     parser.add_argument(
         "--reprocess", action="store_true", help="Re-chunk and re-index already processed documents"
     )
+    parser.add_argument(
+        "--wait-for-quota",
+        action="store_true",
+        help="On a daily embedding quota, sleep until it resets (midnight Pacific) instead of stopping",
+    )
     args = parser.parse_args()
 
     settings = get_settings()
+    if args.wait_for_quota:
+        settings = settings.model_copy(update={"embedding_daily_quota_action": "wait"})
     configure_logging(settings.log_level)
     database = get_database()
     service = IngestionService(

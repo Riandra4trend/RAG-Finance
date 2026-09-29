@@ -5,6 +5,14 @@
     → prompt (system rules + evidence) → streamed generation
     → citation validation → persist message + retrieval log
 
+Every answer has an answer mode: ``grounded`` (cited from the evidence), ``no_answer``
+(the evidence is insufficient, or the model only says it does not answer the question)
+or ``general``. The last one needs ``GENERAL_KNOWLEDGE_FALLBACK=true``: instead of the
+no-answer, one more LLM call with a separate prompt and no evidence produces a
+general-knowledge answer that the server labels as unverified. A switch away from
+``grounded`` is announced by an ``answer_mode`` event: the client discards the text
+streamed so far and the replacement text follows as ``token`` events.
+
 Every step is streamed to the client as a typed event, and every request writes a
 ``retrieval_logs`` row (query, rewrite, candidates with scores, final context, model,
 latency, tokens, cost, citations, warnings) for observability and debugging.
@@ -16,8 +24,9 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from dataclasses import replace as dc_replace
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
 from backend.config.settings import Settings
 from backend.core.errors import AppError, NotFoundError
@@ -28,7 +37,13 @@ from backend.llm.exceptions import LlmError
 from backend.llm.openrouter import OpenRouterClient
 from backend.models.llm import LlmUsage
 from backend.rag import prompts
-from backend.rag.citations import candidate_payload, citation_payload, validate_answer
+from backend.rag.citations import (
+    CitationCheck,
+    candidate_payload,
+    citation_payload,
+    validate_answer,
+    validate_general_answer,
+)
 from backend.rag.memory import ConversationMemory
 from backend.retrieval.query_understanding import analyze_query, build_retrieval_query
 from backend.retrieval.service import RetrievalService
@@ -36,6 +51,13 @@ from backend.retrieval.types import RetrievalFilters, RetrievalResult
 from backend.services import conversations as conversation_store
 
 logger = logging.getLogger(__name__)
+
+AnswerMode = Literal["grounded", "general", "no_answer"]
+# retrieval_logs.status per answer mode (String(16) column; no migration needed).
+LOG_STATUS: dict[str, str] = {"grounded": "success", "general": "general", "no_answer": "no_evidence"}
+GENERAL_ANSWER_FAILED_WARNING = (
+    "Jawaban umum tidak dapat dibuat saat ini (layanan LLM tidak tersedia); coba lagi nanti."
+)
 
 
 @dataclass
@@ -82,7 +104,7 @@ class RagService:
                 code="model_not_allowed",
                 suggested_action="Choose one of the models listed by /api/config.",
             )
-        return self.settings.openrouter_model
+        return self.settings.llm_default_model
 
     async def stream(self, request: ChatInput, *, user_id: uuid.UUID | None) -> AsyncIterator[ChatEvent]:
         started = time.perf_counter()
@@ -142,9 +164,12 @@ class RagService:
 
         answer_parts: list[str] = []
         usage: LlmUsage | None = None
+        answered_by: str | None = None  # the model that answered (LLM_FALLBACK_MODELS)
         retrieval: RetrievalResult | None = None
         analysis = None
         status = "complete"
+        answer_mode: AnswerMode = "grounded"
+        mode_reason: str | None = None
         try:
             # -- understanding ---------------------------------------------------------------
             yield ChatEvent("status", {"stage": "understanding", "message": "Memahami pertanyaan"})
@@ -197,61 +222,142 @@ class RagService:
                 },
             )
 
-            if not retrieval.is_sufficient:
-                suggested = analysis.suggested_domain or next(
-                    (match["domain"] for match in retrieval.trace.get("other_domain_matches", [])), None
-                )
-                text = prompts.no_evidence_answer(
-                    domain_label=domain.label,
-                    suggested_domain_label=DOMAINS[suggested].label if suggested in DOMAINS else None,
-                    has_near_misses=bool(retrieval.near_misses),
-                    missing_regulations=retrieval.trace.get("missing_regulations"),
-                )
-                answer_parts.append(text)
-                yield ChatEvent("token", {"text": text})
-            else:
-                # -- generation --------------------------------------------------------------
+            suggested = analysis.suggested_domain or next(
+                (match["domain"] for match in retrieval.trace.get("other_domain_matches", [])), None
+            )
+            suggested_label = DOMAINS[suggested].label if suggested in DOMAINS else None
+            missing_regulations = retrieval.trace.get("missing_regulations")
+            evidence = retrieval.evidence
+            general_fallback = self.settings.general_knowledge_fallback and self.llm.is_configured
+            check: CitationCheck | None = None
+            llm_used = False
+            extra_warnings: list[str] = []
+            today = date.today()
+
+            if retrieval.is_sufficient:
+                # -- grounded generation -----------------------------------------------------
                 yield ChatEvent("status", {"stage": "generating", "message": "Menyusun jawaban"})
                 mark = time.perf_counter()
                 messages = prompts.build_answer_messages(
                     question=question,
                     analysis=analysis,
-                    evidence=retrieval.evidence,
+                    evidence=evidence,
                     history=history,
                     summary=summary,
-                    today=date.today(),
+                    today=today,
+                    general_fallback=general_fallback,
                 )
                 async for chunk in self.llm.stream_chat(messages, model=model):
+                    answered_by = chunk.model or answered_by
                     if chunk.usage:
                         usage = chunk.usage
                     if chunk.content:
                         answer_parts.append(chunk.content)
                         yield ChatEvent("token", {"text": chunk.content})
                 stage_ms["generation_ms"] = _ms(mark)
+                llm_used = True
+                check = validate_answer("".join(answer_parts).strip(), evidence)
+                if check.is_refusal:  # the model judged the evidence irrelevant
+                    answer_mode, mode_reason = "no_answer", "evidence_not_relevant"
+                    if not general_fallback:
+                        # The refusal stays the answer: announce the mode and resend the text.
+                        yield ChatEvent("answer_mode", {"mode": "no_answer", "reason": mode_reason})
+                        answer_parts[:] = [check.answer]
+                        yield ChatEvent("token", {"text": check.answer})
+            else:
+                answer_mode, mode_reason = "no_answer", "insufficient_evidence"
+
+            if answer_mode == "no_answer" and general_fallback:
+                # -- general-knowledge fallback (GENERAL_KNOWLEDGE_FALLBACK=true) -------------
+                answer_mode = "general"  # also how a stopped or failed partial answer is saved
+                yield ChatEvent("answer_mode", {"mode": "general", "reason": mode_reason})
+                yield ChatEvent("status", {"stage": "generating", "message": "Menyusun jawaban umum"})
+                mark = time.perf_counter()
+                notice = prompts.general_answer_notice(
+                    domain_label=domain.label,
+                    suggested_domain_label=suggested_label,
+                    missing_regulations=missing_regulations,
+                )
+                answer_parts[:] = [notice, "\n\n"]
+                yield ChatEvent("token", {"text": notice + "\n\n"})
+                general_parts: list[str] = []
+                general_usage: LlmUsage | None = None
+                messages = prompts.build_general_messages(
+                    question=question, analysis=analysis, history=history, summary=summary, today=today
+                )
+                try:
+                    async for chunk in self.llm.stream_chat(messages, model=model):
+                        answered_by = chunk.model or answered_by
+                        if chunk.usage:
+                            general_usage = chunk.usage
+                        if chunk.content:
+                            general_parts.append(chunk.content)
+                            answer_parts.append(chunk.content)
+                            yield ChatEvent("token", {"text": chunk.content})
+                except LlmError:
+                    if general_parts:
+                        raise  # a partly streamed answer fails like any other generation error
+                    logger.warning("general_answer_failed", exc_info=True)
+                usage = _add_usage(usage, general_usage)
+                stage_ms["general_generation_ms"] = _ms(mark)
+                general_text = "".join(general_parts).strip()
+                if general_text:
+                    general_check = validate_general_answer(general_text)
+                    check = dc_replace(general_check, answer=f"{notice}\n\n{general_check.answer}")
+                    llm_used = True
+                else:
+                    # Degrade to the no-answer: the model's refusal, or the deterministic text below.
+                    answer_mode = "no_answer"
+                    extra_warnings.append(GENERAL_ANSWER_FAILED_WARNING)
+                    yield ChatEvent("answer_mode", {"mode": "no_answer", "reason": mode_reason})
+                    answer_parts.clear()
+                    if check is not None:
+                        answer_parts.append(check.answer)
+                        yield ChatEvent("token", {"text": check.answer})
+
+            if answer_mode == "no_answer" and not retrieval.is_sufficient:
+                # -- deterministic no-answer (no LLM call) --------------------------------------
+                text = prompts.no_evidence_answer(
+                    domain_label=domain.label,
+                    suggested_domain_label=suggested_label,
+                    has_near_misses=bool(retrieval.near_misses),
+                    missing_regulations=missing_regulations,
+                )
+                if not general_fallback:
+                    yield ChatEvent("answer_mode", {"mode": "no_answer", "reason": mode_reason})
+                answer_parts[:] = [text]
+                yield ChatEvent("token", {"text": text})
+                check = validate_answer(text, [], is_no_answer=True)
 
             # -- validation ------------------------------------------------------------------
             yield ChatEvent("status", {"stage": "validating", "message": "Memvalidasi rujukan"})
-            raw_answer = "".join(answer_parts).strip()
-            evidence = retrieval.evidence
-            check = validate_answer(raw_answer, evidence, is_no_answer=not retrieval.is_sufficient)
-            cited = set(check.cited_numbers)
-            citations = [citation_payload(item, cited=item.number in cited) for item in evidence]
-            warnings = list(check.warnings)
-            if analysis.suggested_domain and retrieval.is_sufficient:
+            assert check is not None
+            near_misses = list(retrieval.near_misses)
+            citations: list[dict[str, Any]] = []
+            if answer_mode == "general":
+                near_misses = _closest_sources(retrieval)
+            else:
+                cited = set(check.cited_numbers)
+                citations = [citation_payload(item, cited=item.number in cited) for item in evidence]
+            warnings = list(check.warnings) + extra_warnings
+            if analysis.suggested_domain and retrieval.is_sufficient and answer_mode != "general":
                 warnings.append(
                     f"Pertanyaan ini mungkin lebih sesuai untuk domain {DOMAINS[analysis.suggested_domain].label}."
                 )
-            cost = self._cost(model, usage)
+            model_used = (answered_by or model) if llm_used else None
+            cost = self._cost(answered_by or model, usage)
             latency = _ms(started)
             meta = {
                 "domain": request.domain,
                 "is_sufficient": retrieval.is_sufficient,
+                "answer_mode": answer_mode,
+                "answer_mode_reason": mode_reason,
                 "warnings": warnings,
                 "unverified_references": check.unverified_references,
                 "intent": analysis.intent,
                 "temporal_mode": analysis.temporal_mode,
                 "retrieval_query": analysis.retrieval_query,
-                "near_misses": [candidate_payload(candidate) for candidate in retrieval.near_misses],
+                "near_misses": [candidate_payload(candidate) for candidate in near_misses],
                 "latency_ms": latency,
                 "usage": usage.model_dump() if usage else None,
                 "cost": cost,
@@ -266,7 +372,7 @@ class RagService:
                 citations=citations,
                 meta=meta,
                 status=status,
-                model=model if retrieval.is_sufficient else None,
+                model=model_used,
                 analysis_dict=analysis.to_dict(),
                 retrieval=retrieval,
                 usage=usage,
@@ -276,6 +382,7 @@ class RagService:
                 cited_numbers=check.cited_numbers,
                 warnings=warnings,
                 error=None,
+                answer_mode=answer_mode,
             )
             yield ChatEvent(
                 "done",
@@ -283,12 +390,13 @@ class RagService:
                     "conversation_id": str(conversation_id),
                     "message_id": str(assistant_id),
                     "answer": check.answer,
+                    "answer_mode": answer_mode,
                     "citations": citations,
                     "warnings": warnings,
                     "unverified_references": check.unverified_references,
                     "is_sufficient": retrieval.is_sufficient,
                     "near_misses": meta["near_misses"],
-                    "model": model if retrieval.is_sufficient else None,
+                    "model": model_used,
                     "usage": meta["usage"],
                     "cost": cost,
                     "latency_ms": latency,
@@ -303,7 +411,7 @@ class RagService:
                 self._persist_failure(
                     conversation_id, assistant_id, log_id, user_id, question, partial,
                     "stopped", "Generation stopped by the user.", request.domain, model, analysis, retrieval,
-                    _ms(started),
+                    _ms(started), answer_mode,
                 )
             )
             self._background.add(task)
@@ -314,7 +422,7 @@ class RagService:
             error = _describe(exc)
             await self._persist_failure(
                 conversation_id, assistant_id, log_id, user_id, question, "".join(answer_parts).strip(),
-                "error", error["message"], request.domain, model, analysis, retrieval, _ms(started),
+                "error", error["message"], request.domain, model, analysis, retrieval, _ms(started), answer_mode,
             )
             yield ChatEvent("error", error)
 
@@ -342,6 +450,7 @@ class RagService:
         cited_numbers: list[int],
         warnings: list[str],
         error: str | None,
+        answer_mode: AnswerMode = "grounded",
     ) -> None:
         number_to_chunk = {item.number: str(item.candidate.chunk_id) for item in retrieval.evidence}
         final_context = [
@@ -352,6 +461,8 @@ class RagService:
                 "location": item.candidate.location,
                 "tokens": item.candidate.token_count,
                 "text": item.candidate.text if self.settings.log_retrieval_context else None,
+                # older / current wording of amended articles (retrieval/amendments.py)
+                "amendments": item.amendments,
             }
             for item in retrieval.evidence
         ]
@@ -384,7 +495,7 @@ class RagService:
                     warnings=warnings,
                     answer=answer,
                     is_sufficient=retrieval.is_sufficient,
-                    status="success" if retrieval.is_sufficient else "no_evidence",
+                    status=LOG_STATUS[answer_mode],
                     error=error,
                     created_at=utcnow(),
                 )
@@ -418,6 +529,7 @@ class RagService:
         analysis,  # type: ignore[no-untyped-def]
         retrieval: RetrievalResult | None,
         latency: float,
+        answer_mode: AnswerMode = "grounded",
     ) -> None:
         try:
             async with self.database.session() as session:
@@ -445,16 +557,19 @@ class RagService:
                         created_at=utcnow(),
                     )
                 )
-                citations = (
-                    [citation_payload(item, cited=False) for item in retrieval.evidence] if retrieval else []
-                )
+                meta: dict[str, Any] = {"error": message, "domain": domain, "answer_mode": answer_mode}
+                citations: list[dict[str, Any]] = []
+                if retrieval is not None and answer_mode == "general":  # cites nothing, as when completed
+                    meta["near_misses"] = [candidate_payload(candidate) for candidate in _closest_sources(retrieval)]
+                elif retrieval is not None:
+                    citations = [citation_payload(item, cited=False) for item in retrieval.evidence]
                 await conversation_store.add_message(
                     session,
                     conversation=conversation,
                     role="assistant",
                     content=partial,
                     citations=citations,
-                    meta={"error": message, "domain": domain},
+                    meta=meta,
                     status=status,
                     model=model,
                     retrieval_log_id=log_id,
@@ -499,6 +614,29 @@ class RagService:
         return round(cost, 6)
 
 
+def _closest_sources(retrieval: RetrievalResult) -> list[Any]:
+    """Sources shown with a general answer: the evidence the model judged irrelevant, else the near misses."""
+    if retrieval.is_sufficient:
+        return sorted((item.candidate for item in retrieval.evidence), key=lambda c: c.score, reverse=True)[:3]
+    return list(retrieval.near_misses)
+
+
+def _add_usage(first: LlmUsage | None, second: LlmUsage | None) -> LlmUsage | None:
+    """Usage of two LLM calls in one request (grounded refusal + general answer)."""
+    if first is None or second is None:
+        return first or second
+
+    def total(a: float | None, b: float | None) -> Any:
+        return None if a is None and b is None else (a or 0) + (b or 0)
+
+    return LlmUsage(
+        prompt_tokens=total(first.prompt_tokens, second.prompt_tokens),
+        completion_tokens=total(first.completion_tokens, second.completion_tokens),
+        total_tokens=total(first.total_tokens, second.total_tokens),
+        cost=total(first.cost, second.cost),
+    )
+
+
 def _describe(exc: Exception) -> dict[str, Any]:
     if isinstance(exc, AppError):
         return exc.to_payload()
@@ -507,7 +645,7 @@ def _describe(exc: Exception) -> dict[str, Any]:
             "code": "llm_unavailable",
             "message": str(exc),
             "stage": "generation",
-            "suggested_action": "Check OPENROUTER_API_KEY and the selected model, then retry.",
+            "suggested_action": "Check GEMINI_API_KEY / OPENROUTER_API_KEY and the selected model, then retry.",
         }
     return {
         "code": "internal_error",
@@ -523,6 +661,10 @@ def _compact_trace(trace: dict[str, Any]) -> dict[str, Any]:
         "keyword_query": trace.get("keyword_query"),
         "rerank": trace.get("rerank"),
         "other_domain_matches": trace.get("other_domain_matches"),
+        "amendments": [
+            {key: entry[key] for key in ("regulation_key", "article", "trigger", "amending_key", "relation")}
+            for entry in trace.get("amendments") or []
+        ],
     }
 
 

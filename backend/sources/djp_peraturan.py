@@ -12,6 +12,7 @@ categories (KUP, PPh, PPN, PBB, BPHTB, Bea Meterai).
   is used as the main text; otherwise the PDF is the full regulation (with pages).
 """
 
+import math
 import re
 from collections.abc import AsyncIterator
 from urllib.parse import unquote, urljoin
@@ -52,10 +53,14 @@ class DjpPeraturanCrawler(SourceCrawler):
         self, *, known: KnownDocuments, full: bool, limit: int | None
     ) -> AsyncIterator[DiscoveredDocument]:
         exclusions = [re.compile(pattern, re.IGNORECASE) for pattern in self.settings.djp_exclude_title_patterns]
+        type_ids = self.settings.djp_document_type_ids
+        # A limited (trial) run samples every document type instead of only the first one.
+        per_type = math.ceil(limit / len(type_ids)) if limit is not None and type_ids else None
         count = 0
-        for type_id in self.settings.djp_document_type_ids:
+        for type_id in type_ids:
             seen: set[str] = set()
             known_streak = 0
+            type_count = 0
             for page in range(MAX_PAGES_PER_TYPE):
                 response = await self.http.get(
                     LISTING_URL,
@@ -75,8 +80,13 @@ class DjpPeraturanCrawler(SourceCrawler):
                         page_all_known = False
                     yield row
                     count += 1
+                    type_count += 1
                     if limit is not None and count >= limit:
                         return
+                    if type_count == per_type:
+                        break
+                if type_count == per_type:
+                    break
                 known_streak = known_streak + 1 if page_all_known else 0
                 if not full and known_streak >= self.settings.crawler_known_pages_before_stop:
                     break
@@ -139,11 +149,12 @@ def parse_detail(html: str, *, page_url: str) -> EnrichedDocument:
         item.get_text(" ", strip=True)
         for item in main.select(".field--name-field-kategori-peraturan .field__item")
     ]
-    if categories:
-        updates["tags"] = {
-            "kategori_pajak": categories,
-            "jenis_pajak": sorted({category.split(" - ")[0].strip() for category in categories}),
-        }
+    # Always written, so "no tax category" ([]) differs from "not enriched yet" (no key);
+    # ranking down-ranks the uncategorised laws the catalogue also lists.
+    updates["tags"] = {
+        "kategori_pajak": categories,
+        "jenis_pajak": sorted({category.split(" - ")[0].strip() for category in categories}),
+    }
     status_el = main.select_one(".field--name-field-status-peraturan .field__item")
     if status_el is not None:
         label = status_el.get_text(" ", strip=True)

@@ -15,25 +15,32 @@ Flow for ``initialize`` / ``update``::
 Jobs are resumable: every document carries its own ``crawl_status``, so a job that
 was interrupted simply leaves unfinished documents ``pending`` for the next run.
 Only one job can be active at a time (enforced by a partial unique index).
+
+Documents are processed by legal hierarchy (UU/PERPU first, then PP, PERPRES, the
+ministerial and regulator rules, ...; newest first within a type), so the core laws are
+indexed before the embedding quota runs out. When it does, the job stops cleanly: the
+remaining documents stay ``pending`` and the next Update continues after the reset.
 """
 
 import asyncio
+import contextlib
 import logging
 import shutil
 import time
 import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
-from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from backend.config.settings import Settings
 from backend.core.errors import AppError, ConflictError, NotFoundError
 from backend.db.models import Document, IngestionJob, Source, utcnow
 from backend.db.session import Database
-from backend.embeddings.base import Embedder
+from backend.embeddings.base import Embedder, EmbeddingQuotaExhausted
+from backend.embeddings.rate_limit import QUOTA_TIMEZONE
 from backend.ingestion import repository
 from backend.ingestion.chunking import LegalChunker
 from backend.ingestion.http import PoliteHttpClient
@@ -54,11 +61,37 @@ STALE_AFTER = timedelta(minutes=3)
 
 PROGRESS_KEYS = (
     "sources_total", "sources_done", "source_errors", "discovered", "new", "changed", "unchanged_listing", "removed",
-    "to_process", "processed", "new_versions", "unchanged", "skipped", "failed",
+    "to_process", "processed", "new_versions", "unchanged", "skipped", "failed", "deferred",
     "downloaded", "parsed", "chunked", "embedded", "indexed",
     "chunks_created", "embeddings_generated", "embeddings_reused",
 )
 _STAGE_COUNTERS = {"parse": "downloaded", "chunk": "parsed", "embed": "chunked", "index": "embedded"}
+
+# Processing order by legal hierarchy: the laws everything else implements come first.
+DOCUMENT_TYPE_PRIORITY: dict[str, int] = {
+    "UUD": 0, "UU": 0, "PERPU": 0,
+    "PP": 1,
+    "PERPRES": 2, "KEPPRES": 2,
+    "PMK": 3, "POJK": 3, "PBI": 3,
+    "PER-DJP": 4, "PADK": 4, "PADG": 4, "PDK": 4, "PDG": 4,
+    "SE-DJP": 5, "SEOJK": 5, "SEBI": 5,
+    "KMK": 6, "KEP-DJP": 6, "INS-DJP": 6, "INPRES": 6, "BAPEPAM": 6,
+}
+_UNRANKED = 7
+
+
+def document_priority(document_type: str | None) -> int:
+    return DOCUMENT_TYPE_PRIORITY.get((document_type or "").upper(), _UNRANKED)
+
+
+def processing_order() -> tuple[Any, ...]:
+    """ORDER BY: hierarchy, in-force before revoked, newest year first, discovery order."""
+    return (
+        case(DOCUMENT_TYPE_PRIORITY, value=Document.document_type, else_=_UNRANKED),
+        case((Document.status.in_(("revoked", "inactive")), 1), else_=0),
+        Document.year.desc().nulls_last(),
+        Document.first_seen_at.asc(),
+    )
 
 
 def empty_progress() -> dict[str, Any]:
@@ -128,8 +161,24 @@ class JobTracker:
             values: dict[str, Any] = {"progress": dict(self.progress), "heartbeat_at": utcnow()}
             if stage is not None:
                 values["stage"] = stage
-            await session.execute(update(IngestionJob).where(IngestionJob.id == self.job_id).values(**values))
+            # Only while active: a keepalive flush still in flight when finish() commits must not
+            # overwrite the final progress with its older snapshot.
+            await session.execute(
+                update(IngestionJob)
+                .where(IngestionJob.id == self.job_id, IngestionJob.status.in_(ACTIVE_STATUSES))
+                .values(**values)
+            )
             await session.commit()
+
+    async def keepalive(self, interval: float = 30.0) -> None:
+        """Refresh ``heartbeat_at`` while workers wait on the embedding quota without
+        progress events, so a live job is never mistaken for a dead one (``STALE_AFTER``)."""
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                await self.flush(force=True)
+            except Exception:
+                logger.warning("job_heartbeat_failed", exc_info=True, extra={"job_id": str(self.job_id)})
 
     async def cancelled(self) -> bool:
         if self._cancelled:
@@ -203,6 +252,8 @@ class IngestionService:
     ) -> IngestionJob:
         if job_type not in JOB_TYPES:
             raise AppError(f"Unknown job type '{job_type}'.", code="invalid_job_type")
+        # A job whose server stopped (stale heartbeat) must not block new jobs forever.
+        await self.mark_interrupted_jobs(at_startup=False)
         async with self.database.session() as session:
             active = await session.scalar(
                 select(IngestionJob).where(IngestionJob.status.in_(ACTIVE_STATUSES)).limit(1)
@@ -243,15 +294,22 @@ class IngestionService:
                 await session.commit()
             return job
 
-    async def mark_interrupted_jobs(self) -> int:
-        """At startup: close jobs whose worker died (stale heartbeat) and reset documents."""
+    async def mark_interrupted_jobs(self, *, at_startup: bool = True) -> int:
+        """Close jobs whose worker died (stale heartbeat) and reset their documents.
+
+        At start-up no job of this process has begun, so one without a heartbeat is dead too;
+        later, a job without a heartbeat may just be queued, so only an old one is.
+        """
         cutoff = utcnow() - STALE_AFTER
+        never_beat = IngestionJob.heartbeat_at.is_(None)
+        if not at_startup:
+            never_beat = and_(never_beat, IngestionJob.created_at < cutoff)
         async with self.database.session() as session:
             result = await session.execute(
                 update(IngestionJob)
                 .where(
                     IngestionJob.status.in_(ACTIVE_STATUSES),
-                    or_(IngestionJob.heartbeat_at.is_(None), IngestionJob.heartbeat_at < cutoff),
+                    or_(never_beat, IngestionJob.heartbeat_at < cutoff),
                 )
                 .values(
                     status="interrupted",
@@ -270,12 +328,32 @@ class IngestionService:
             await session.commit()
             return interrupted
 
+    def schedule_stale_check(self) -> None:
+        """A job that was running when the server restarted still has a fresh heartbeat at
+        start-up; close it once the heartbeat is stale, so it does not show as running."""
+
+        async def check() -> None:
+            await asyncio.sleep(STALE_AFTER.total_seconds() + 15)
+            try:
+                interrupted = await self.mark_interrupted_jobs(at_startup=False)
+            except Exception:
+                logger.warning("stale_job_check_failed", exc_info=True)
+                return
+            if interrupted:
+                logger.warning("ingestion_jobs_interrupted", extra={"count": interrupted})
+
+        task = asyncio.create_task(check(), name="ingestion-stale-check")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
     # -- execution ----------------------------------------------------------------------
 
     async def run_job(self, job_id: uuid.UUID) -> None:
         tracker = JobTracker(self.database, job_id)
+        heartbeat: asyncio.Task[None] | None = None
         try:
             job = await tracker.start()
+            heartbeat = asyncio.create_task(tracker.keepalive(), name=f"ingestion-heartbeat-{job_id}")
             async with self.database.session() as session:
                 sources = await repository.sync_sources(session, self.settings)
                 await ensure_vector_index(
@@ -322,7 +400,11 @@ class IngestionService:
             elif job.job_type == "retry_failed":
                 async with self.database.session() as session:
                     rows = await session.execute(
-                        select(Document.id, Source.key).join(Source).where(Document.crawl_status == "failed")
+                        select(Document.id, Source.key)
+                        .join(Source)
+                        .where(Document.crawl_status == "failed")
+                        # tax sources first (dicts keep insertion order), then by hierarchy
+                        .order_by(case((Source.domain == "tax", 0), else_=1), *processing_order())
                     )
                     by_source: dict[str, list[uuid.UUID]] = {}
                     for document_id, source_key in rows.all():
@@ -344,16 +426,30 @@ class IngestionService:
                 )
 
             if not await tracker.cancelled():
-                await tracker.stage("embedding")
-                generated, reused = await processor.embed_missing(should_stop=tracker.cancelled)
-                await tracker.incr(embeddings_generated=generated, embeddings_reused=reused)
+                if self.embedder.unavailable_until() is None:
+                    await tracker.stage("embedding")
+                    try:
+                        generated, reused = await processor.embed_missing(should_stop=tracker.cancelled)
+                    except EmbeddingQuotaExhausted as exc:
+                        await self._note_quota_exhausted(exc, None, None, job, tracker)
+                    else:
+                        await tracker.incr(embeddings_generated=generated, embeddings_reused=reused)
                 await tracker.stage("reconciling")
                 async with self.database.session() as session:
                     summary = await repository.reconcile(session)
                 await tracker.set(reconcile=summary)
 
+            unavailable_until = self.embedder.unavailable_until()
+            if unavailable_until is not None and "quota_exhausted_until" not in tracker.progress:
+                # The quota was already gone when the job started: nothing was deferred.
+                await tracker.set(quota_exhausted_until=unavailable_until.isoformat())
+
             if await tracker.cancelled():
                 await tracker.finish("cancelled")
+            elif "quota_exhausted_until" in tracker.progress:
+                await tracker.finish(
+                    "completed_with_errors", error=await self._quota_stop_message(tracker, job.job_type)
+                )
             elif tracker.progress.get("failed") or tracker.progress.get("source_errors"):
                 await tracker.finish("completed_with_errors")
             else:
@@ -365,6 +461,11 @@ class IngestionService:
                 await tracker.finish("failed", error=message)
             except Exception:
                 logger.exception("ingestion_job_finish_failed", extra={"job_id": str(job_id)})
+        finally:
+            if heartbeat is not None:
+                heartbeat.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await heartbeat
 
     def _selected_sources(self, params: dict[str, Any]) -> list[SourceDefinition]:
         requested = params.get("sources") or self.settings.sources_enabled
@@ -477,7 +578,7 @@ class IngestionService:
             )
             if restrict_to is not None:
                 statement = statement.where(Document.external_id.in_(restrict_to))
-            ids = list((await session.execute(statement.order_by(Document.first_seen_at.desc()))).scalars())
+            ids = list((await session.execute(statement.order_by(*processing_order()))).scalars())
             if job.job_type == "update" and restrict_to is None:
                 cutoff = utcnow() - timedelta(days=self.settings.crawler_recheck_after_days)
                 recheck = await session.execute(
@@ -526,10 +627,18 @@ class IngestionService:
             while not queue.empty():
                 if await tracker.cancelled():
                     return
+                # Embedding quota exhausted: the rest of the queue stays pending for the next run.
+                # An upload still goes through the pipeline, which marks it failed for Retry failed:
+                # Update Vector DB never processes uploads, so a pending one would be stranded.
+                if self.embedder.unavailable_until() is not None and job.job_type != "upload":
+                    return
                 if not self._enough_disk():
                     await self._report_low_disk(job, definition, tracker)
                     return
-                document_id = queue.get_nowait()
+                try:
+                    document_id = queue.get_nowait()
+                except asyncio.QueueEmpty:  # another worker took the last one during the awaits above
+                    return
 
                 async def on_stage(stage: str) -> None:
                     counter = _STAGE_COUNTERS.get(stage)
@@ -579,6 +688,65 @@ class IngestionService:
             )
             await session.commit()
 
+    async def _note_quota_exhausted(
+        self,
+        error: EmbeddingQuotaExhausted,
+        document_id: uuid.UUID | None,
+        definition: SourceDefinition | None,
+        job: IngestionJob,
+        tracker: JobTracker,
+    ) -> None:
+        """Record the quota stop once per job; the first error carries the provider's details."""
+        async with tracker._lock:
+            if "quota_exhausted_until" in tracker.progress:
+                return
+            tracker.progress["quota_exhausted_until"] = error.details.get("retry_at")
+        await tracker.flush(force=True)
+        async with self.database.session() as session:
+            url = await session.scalar(select(Document.url).where(Document.id == document_id)) if document_id else None
+            await repository.record_error(
+                session,
+                job_id=job.id,
+                document_id=document_id,
+                source_key=definition.key if definition else None,
+                stage=error.stage or "embed",
+                error_type=error.code,
+                message=error.message,
+                suggested_action=error.suggested_action,
+                url=url,
+                details=error.details,
+            )
+            await session.commit()
+
+    async def _quota_stop_message(self, tracker: JobTracker, job_type: str = "update") -> str:
+        async with self.database.session() as session:
+            rows = await session.execute(
+                select(Document.crawl_status, func.count())
+                .where(Document.crawl_status.in_(("pending", "failed")))
+                .group_by(Document.crawl_status)
+            )
+            counts = dict(rows.all())
+        pending, failed = counts.get("pending", 0), counts.get("failed", 0)
+        retry_at = tracker.progress.get("quota_exhausted_until")
+        if retry_at:
+            with contextlib.suppress(ValueError):
+                when = datetime.fromisoformat(retry_at)
+                retry_at = f"{when:%Y-%m-%d %H:%M} UTC"
+                if when.astimezone(QUOTA_TIMEZONE).strftime("%H:%M") == "00:00":
+                    retry_at += ", midnight Pacific"
+            reason, later = f"resets {retry_at}", "after that time"
+        else:
+            reason, later = "the provider kept answering HTTP 429", "later"
+        if job_type in {"retry_failed", "upload"}:
+            # Retry failed resumes uploads and the documents it never reached (they stay failed);
+            # documents of official sources deferred on the quota are pending, for Update Vector DB.
+            action = f"{failed} document(s) are failed; run Retry failed {later}"
+            if pending:
+                action += f", and Update Vector DB for the {pending} pending document(s)"
+        else:
+            action = f"{pending} document(s) are pending; run Update Vector DB {later}"
+        return f"Embedding quota exhausted ({reason}). {action}."
+
     async def _record_outcome(
         self,
         outcome: ProcessOutcome,
@@ -594,6 +762,8 @@ class IngestionService:
             counts.update(unchanged=1, downloaded=1)
         elif outcome.outcome == "skipped":
             counts["skipped"] = 1
+        elif outcome.outcome == "deferred":
+            counts["deferred"] = 1
         else:
             counts["failed"] = 1
         counts["embeddings_generated"] = outcome.embeddings_generated
@@ -603,7 +773,9 @@ class IngestionService:
             warnings = list(tracker.progress.get("warnings", []))[-20:]
             warnings.extend(outcome.warnings[:3])
             await tracker.set(warnings=warnings[-25:])
-        if outcome.error is not None:
+        if outcome.outcome == "deferred" and isinstance(outcome.error, EmbeddingQuotaExhausted):
+            await self._note_quota_exhausted(outcome.error, document_id, definition, job, tracker)
+        elif outcome.error is not None:
             async with self.database.session() as session:
                 url = await session.scalar(select(Document.url).where(Document.id == document_id))
                 await repository.record_error(

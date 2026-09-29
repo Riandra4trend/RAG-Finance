@@ -13,6 +13,7 @@ import { UserMessage } from "@/components/chat/user-message";
 import { SourcePreview } from "@/components/sources/source-preview";
 import { SourcesPanel, type CitationHighlight } from "@/components/sources/sources-panel";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { CopyButton } from "@/components/ui/copy-button";
 import { Dialog, SheetContent } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState, ErrorState } from "@/components/ui/states";
@@ -21,6 +22,7 @@ import { useMediaQuery, WIDE_LAYOUT_QUERY } from "@/hooks/use-media-query";
 import { useStickToBottom } from "@/hooks/use-stick-to-bottom";
 import { ApiError } from "@/lib/api/client";
 import { getConversation } from "@/lib/api/endpoints";
+import { formatConversationForCopy } from "@/lib/chat-export";
 import { buildThread, type AssistantItem } from "@/lib/chat-thread";
 import { useChat } from "@/providers/chat-provider";
 import type { Citation } from "@/types/api";
@@ -79,7 +81,9 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
 
   const announcement =
     liveTurn?.status === "done"
-      ? "Answer ready."
+      ? liveTurn.answerMode === "general"
+        ? "General answer ready. It is not verified against the indexed official documents."
+        : "Answer ready."
       : liveTurn?.status === "error"
         ? `The answer failed: ${liveTurn.error?.message ?? "unknown error"}`
         : liveTurn?.status === "stopped"
@@ -159,19 +163,31 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
   return (
     <div className="flex h-full min-h-0">
       <div className="relative flex min-w-0 flex-1 flex-col">
-        <p className="sr-only" role="status" aria-live="polite">
+        <p className="sr-only select-none" role="status" aria-live="polite">
           {announcement}
         </p>
 
         {conversation.data ? (
           <div className="flex items-center justify-between gap-3 border-b px-4 py-2.5 sm:px-6">
             <h1 className="min-w-0 truncate font-serif text-base font-semibold">{conversation.data.title}</h1>
-            {!wide && selectedItem ? (
-              <Button variant="outline" size="sm" onClick={() => setSheetOpen(true)}>
-                <BookOpen aria-hidden="true" />
-                Sources
-              </Button>
-            ) : null}
+            <div className="flex shrink-0 items-center gap-2">
+              {thread.length > 0 ? (
+                <CopyButton
+                  variant="outline"
+                  label="Copy conversation"
+                  labelClassName="sr-only sm:not-sr-only"
+                  successMessage="Conversation copied"
+                  disabled={isStreaming}
+                  getText={() => formatConversationForCopy(conversation.data?.title, thread, domainLabel)}
+                />
+              ) : null}
+              {!wide && selectedItem ? (
+                <Button variant="outline" size="sm" onClick={() => setSheetOpen(true)}>
+                  <BookOpen aria-hidden="true" />
+                  Sources
+                </Button>
+              ) : null}
+            </div>
           </div>
         ) : null}
 

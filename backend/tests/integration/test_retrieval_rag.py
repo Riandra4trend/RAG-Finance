@@ -6,8 +6,9 @@ from sqlalchemy import select
 from backend.db.models import Conversation, Message, RetrievalLog
 from backend.embeddings import create_embedder
 from backend.llm.exceptions import LlmProviderError
-from backend.rag.memory import ConversationMemory
-from backend.rag.prompts import NO_EVIDENCE_ANSWER
+from backend.models.llm import LlmStreamChunk
+from backend.rag.memory import NO_ANSWER_PLACEHOLDER, ConversationMemory
+from backend.rag.prompts import GENERAL_ANSWER_LABEL, GENERAL_SYSTEM_PROMPT, NO_EVIDENCE_ANSWER
 from backend.rag.service import ChatInput, RagService
 from backend.retrieval.query_understanding import analyze_query
 from backend.retrieval.service import RetrievalService
@@ -54,6 +55,13 @@ def retrieval(settings, database) -> RetrievalService:  # noqa: ANN001
 def rag(settings, database, retrieval, fake_llm) -> RagService:  # noqa: ANN001
     return RagService(settings=settings, database=database, retrieval=retrieval, llm=fake_llm,
                       memory=ConversationMemory(settings, fake_llm))
+
+
+@pytest.fixture
+def rag_fallback(settings, database, retrieval, fake_llm) -> RagService:  # noqa: ANN001
+    config = settings.model_copy(update={"general_knowledge_fallback": True})
+    return RagService(settings=config, database=database, retrieval=retrieval, llm=fake_llm,
+                      memory=ConversationMemory(config, fake_llm))
 
 
 async def retrieve(retrieval: RetrievalService, question: str, domain: str, **filters):  # noqa: ANN003, ANN201
@@ -158,6 +166,7 @@ async def test_rag_stream_answers_validates_and_persists(rag, fake_llm, database
     assert any("nomor 99" in w for w in done["warnings"])
     assert done["model"] == "test/model-a" and done["cost"] == pytest.approx(0.0012)
     assert [c["cited"] for c in done["citations"]][0] is True
+    assert done["answer_mode"] == "grounded" and "answer_mode" not in names
 
     # the prompt carried the evidence and the untrusted-data rule
     assert len(fake_llm.stream_calls) == 1
@@ -192,6 +201,7 @@ async def test_no_evidence_path_makes_no_llm_call(rag, fake_llm, database, corpu
     done = events[-1].data
     assert done["is_sufficient"] is False and done["answer"].startswith(NO_EVIDENCE_ANSWER)
     assert done["model"] is None and done["warnings"] == []
+    assert done["answer_mode"] == "no_answer"
     async with database.session() as session:
         log = await session.get(RetrievalLog, uuid.UUID(done["retrieval_log_id"]))
         assert log.status == "no_evidence" and log.model is None and log.input_tokens is None
@@ -233,7 +243,7 @@ async def test_followup_is_rewritten_and_regenerate(rag, fake_llm, database, cor
 
 async def test_llm_failure_is_reported_and_persisted(rag, fake_llm, database, corpus) -> None:  # noqa: ANN001
     async def broken_stream(messages, **kwargs):  # noqa: ANN001, ANN003
-        yield type("Chunk", (), {"usage": None, "content": "Sebagian "})()
+        yield LlmStreamChunk(content="Sebagian ")
         raise LlmProviderError("OpenRouter stream interrupted: boom")
 
     fake_llm.stream_chat = broken_stream  # type: ignore[method-assign]
@@ -268,3 +278,89 @@ async def test_named_regulation_that_is_not_indexed_gets_no_llm_answer(rag, fake
     assert done["is_sufficient"] is False
     assert fake_llm.stream_calls == []  # never answered from a different regulation
     assert done["answer"].startswith(NO_EVIDENCE_ANSWER)
+
+
+# -- answer policy -----------------------------------------------------------------------------
+
+
+async def test_no_answer_turn_is_replaced_in_the_next_prompt(rag, fake_llm, corpus) -> None:  # noqa: ANN001
+    first = await collect(rag, ChatInput(message="resep rendang daging sapi yang empuk", domain="finance"))
+    assert first[-1].data["answer_mode"] == "no_answer"
+    conversation_id = uuid.UUID(first[-1].data["conversation_id"])
+    await collect(rag, ChatInput(message=REPORT_QUESTION, domain="finance", conversation_id=conversation_id))
+    history = fake_llm.stream_calls[-1]
+    assert [m.role for m in history] == ["system", "user", "assistant", "user"]
+    assert history[2].content == NO_ANSWER_PLACEHOLDER  # the canned refusal would prime another one
+
+
+async def test_grounded_refusal_without_fallback_is_a_no_answer(rag, fake_llm, database, corpus) -> None:  # noqa: ANN001
+    fake_llm.answer_chunks = [NO_EVIDENCE_ANSWER]
+    events = await collect(rag, ChatInput(message=REPORT_QUESTION, domain="finance"))
+    done = events[-1].data
+    assert len(fake_llm.stream_calls) == 1
+    assert done["answer_mode"] == "no_answer" and done["is_sufficient"] is True
+    assert done["answer"] == NO_EVIDENCE_ANSWER
+    assert not any("tidak menyertakan rujukan" in warning for warning in done["warnings"])
+    async with database.session() as session:
+        log = await session.get(RetrievalLog, uuid.UUID(done["retrieval_log_id"]))
+        assert log.status == "no_evidence" and log.is_sufficient is True and log.model == "test/model-a"
+
+
+async def test_general_fallback_answers_and_persists_when_no_evidence(  # noqa: ANN001
+    rag_fallback, fake_llm, database, corpus
+) -> None:
+    fake_llm.answer_chunks = ["### Jawaban singkat\nJawaban umum [1]."]
+    events = await collect(rag_fallback, ChatInput(message="resep rendang daging sapi yang empuk", domain="finance"))
+    names = [e.event for e in events]
+    assert names.index("sources") < names.index("answer_mode") < names.index("token")
+    assert next(e for e in events if e.event == "answer_mode").data == {
+        "mode": "general", "reason": "insufficient_evidence",
+    }
+    assert len(fake_llm.stream_calls) == 1 and fake_llm.stream_calls[0][0].content == GENERAL_SYSTEM_PROMPT
+    done = events[-1].data
+    assert done["answer_mode"] == "general" and done["is_sufficient"] is False
+    assert done["answer"].startswith(f"> **{GENERAL_ANSWER_LABEL}.**") and "[1]" not in done["answer"]
+    assert done["citations"] == [] and done["warnings"] == [] and done["near_misses"]
+    assert done["model"] == "test/model-a"
+    async with database.session() as session:
+        log = await session.get(RetrievalLog, uuid.UUID(done["retrieval_log_id"]))
+        assert log.status == "general" and log.is_sufficient is False and log.model == "test/model-a"
+        assert log.input_tokens == 100 and log.citation_count == 0
+        message = await session.get(Message, uuid.UUID(done["message_id"]))
+        assert message.meta["answer_mode"] == "general" and message.content == done["answer"]
+        assert message.meta["answer_mode_reason"] == "insufficient_evidence"
+
+
+async def test_general_fallback_after_grounded_refusal(rag_fallback, fake_llm, database, corpus) -> None:  # noqa: ANN001
+    fake_llm.answer_script = [[NO_EVIDENCE_ANSWER], ["Jawaban umum."]]
+    events = await collect(rag_fallback, ChatInput(message=REPORT_QUESTION, domain="finance"))
+    assert len(fake_llm.stream_calls) == 2
+    assert "Catatan umum (belum diverifikasi)" in fake_llm.stream_calls[0][0].content
+    assert fake_llm.stream_calls[1][0].content == GENERAL_SYSTEM_PROMPT
+    done = events[-1].data
+    assert done["answer_mode"] == "general" and done["is_sufficient"] is True
+    assert NO_EVIDENCE_ANSWER not in done["answer"] and done["answer"].endswith("Jawaban umum.")
+    assert done["citations"] == [] and 0 < len(done["near_misses"]) <= 3
+    assert done["cost"] == pytest.approx(0.0024)
+    async with database.session() as session:
+        log = await session.get(RetrievalLog, uuid.UUID(done["retrieval_log_id"]))
+        assert log.status == "general" and log.input_tokens == 200 and log.final_context
+
+
+async def test_named_regulation_that_is_not_indexed_gets_a_general_answer_with_fallback(  # noqa: ANN001
+    rag_fallback, fake_llm, corpus
+) -> None:
+    fake_llm.answer_chunks = ["Jawaban umum."]
+    events = await collect(rag_fallback, ChatInput(
+        message="Apa kewajiban pemungut PPN jasa digital menurut PMK Nomor 60 Tahun 2022?", domain="tax"))
+    done = events[-1].data
+    assert done["answer_mode"] == "general" and len(fake_llm.stream_calls) == 1
+    assert "(PMK 60 Tahun 2022) belum terindeks" in done["answer"]
+
+
+async def test_fallback_without_llm_key_keeps_deterministic_no_answer(rag_fallback, fake_llm, corpus) -> None:  # noqa: ANN001
+    fake_llm.configured = False
+    events = await collect(rag_fallback, ChatInput(message="resep rendang daging sapi yang empuk", domain="finance"))
+    assert fake_llm.stream_calls == []
+    done = events[-1].data
+    assert done["answer_mode"] == "no_answer" and done["answer"].startswith(NO_EVIDENCE_ANSWER)

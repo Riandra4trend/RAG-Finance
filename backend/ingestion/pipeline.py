@@ -6,7 +6,11 @@ Guarantees:
 * **Idempotent.** Re-processing an unchanged file (same combined SHA-256) only
   refreshes metadata; nothing is re-parsed or re-embedded.
 * **No unnecessary embedding.** Chunk embeddings are reused by content hash across
-  versions and sources; only genuinely new text is sent to the embedding model.
+  versions and sources; only genuinely new text is sent to the embedding model. The
+  vectors of every successful embedding request are cached until the document is
+  indexed, so a failure or a quota stop never wastes quota already spent.
+* **Resumable on quota.** When the embedding quota runs out the document goes back to
+  ``pending`` (not ``failed``), so the next Update continues it.
 * **Atomic.** A new version, its chunks and vectors are written in one transaction;
   a failure leaves the previous version fully searchable.
 * **Fault tolerant.** Every failure is tagged with the stage it happened in and a
@@ -27,7 +31,7 @@ from backend.config.settings import Settings
 from backend.core.errors import AppError, ProcessingError, suggested_action_for
 from backend.db.models import ChunkEmbedding, Document, DocumentChunk, DocumentVersion, utcnow
 from backend.db.session import Database
-from backend.embeddings.base import Embedder
+from backend.embeddings.base import Embedder, EmbeddingQuotaExhausted
 from backend.ingestion import repository
 from backend.ingestion.chunking import ChunkDraft, LegalChunker, PageText
 from backend.ingestion.http import PoliteHttpClient
@@ -47,7 +51,7 @@ StageCallback = Callable[[str], Awaitable[None]]
 
 @dataclass
 class ProcessOutcome:
-    outcome: str  # new_version | unchanged | failed
+    outcome: str  # new_version | unchanged | skipped | failed | deferred (embedding quota exhausted)
     chunks_created: int = 0
     embeddings_generated: int = 0
     embeddings_reused: int = 0
@@ -101,6 +105,8 @@ class DocumentProcessor:
         on_stage: StageCallback | None = None,
     ) -> ProcessOutcome:
         stage = "load"
+        source_type: str | None = None
+        payloads: list[_Payload] = []
 
         async def advance(name: str) -> None:
             nonlocal stage
@@ -131,6 +137,13 @@ class DocumentProcessor:
                 source_type = document.source.source_type
                 upload_info = (document.source_metadata or {}).get("upload")
                 latest_file_hash = latest.file_hash if latest and latest.processing_status == "completed" else None
+                # Stopped at embed/index last time (quota, database): the files kept in
+                # storage are read back instead of being downloaded again.
+                retained = (
+                    (document.source_metadata or {}).get("downloads")
+                    if (document.processing_error or "").startswith(("[embed]", "[index]"))
+                    else None
+                )
                 await session.commit()
 
             await advance("discover")
@@ -138,7 +151,7 @@ class DocumentProcessor:
             files = self._resolve_files(enriched, snapshot, source_type, upload_info)
 
             await advance("download")
-            payloads = await self._download(files, http)
+            payloads = await self._download(files, http, retained=retained)
             file_hash = sha256_text("|".join(payload.sha256 for payload in payloads))
 
             if latest_file_hash == file_hash and not force:
@@ -187,7 +200,13 @@ class DocumentProcessor:
             exc.stage = exc.stage or stage
             if exc.suggested_action is None:
                 exc.suggested_action = suggested_action_for(exc.stage)
-            await self._mark_failed(document_id, exc)
+            if isinstance(exc, EmbeddingQuotaExhausted):
+                if source_type != "upload":
+                    await self._mark_deferred(document_id, exc, payloads)
+                    return ProcessOutcome("deferred", stage=exc.stage, error=exc)
+                # Update Vector DB only crawls official sources: an upload is resumed by Retry failed.
+                exc.suggested_action = "The embedding quota is exhausted: run Retry failed after it resets."
+            await self._mark_failed(document_id, exc, payloads)
             outcome = "skipped" if self._is_unavailable_at_source(exc) else "failed"
             return ProcessOutcome(outcome, stage=exc.stage, error=exc)
         except Exception as exc:  # unexpected: wrap with the stage for an actionable message
@@ -195,7 +214,7 @@ class DocumentProcessor:
             error = ProcessingError(
                 f"{type(exc).__name__}: {exc}", stage=stage, suggested_action=suggested_action_for(stage)
             )
-            await self._mark_failed(document_id, error)
+            await self._mark_failed(document_id, error, payloads)
             return ProcessOutcome("failed", stage=stage, error=error)
 
     # -- stages -------------------------------------------------------------------------
@@ -230,13 +249,18 @@ class DocumentProcessor:
             )
         return files
 
-    async def _download(self, files: list[FileRef], http: PoliteHttpClient | None) -> list[_Payload]:
+    async def _download(
+        self, files: list[FileRef], http: PoliteHttpClient | None, *, retained: dict | None = None
+    ) -> list[_Payload]:
         payloads: list[_Payload] = []
         max_bytes = self.settings.max_download_mb * 1024 * 1024
         for index, ref in enumerate(files):
             if ref.inline_content is not None:
                 data = ref.inline_content
                 filename = ref.filename
+            elif (kept := await self._read_retained((retained or {}).get(ref.url))) is not None:
+                data, kept_filename = kept
+                filename = ref.filename or kept_filename
             else:
                 if http is None:
                     raise ProcessingError("No HTTP client available for download.", stage="download")
@@ -252,6 +276,25 @@ class DocumentProcessor:
                 _Payload(index, ref.url, filename, ref.role, detected.kind, data, digest, path)
             )
         return payloads
+
+    async def _read_retained(self, entry: object) -> tuple[bytes, str | None] | None:
+        """A file kept in storage by an earlier, interrupted run (verified by its SHA-256)."""
+        if not isinstance(entry, dict) or not entry.get("path") or not self.storage.exists(entry["path"]):
+            return None
+        data = await asyncio.to_thread(self.storage.read, entry["path"])
+        if sha256_bytes(data) != entry.get("sha256"):
+            return None
+        return data, entry.get("filename")
+
+    @staticmethod
+    def _retained_downloads(payloads: list[_Payload]) -> dict[str, dict[str, str | None]]:
+        return {
+            payload.url: {
+                "sha256": payload.sha256, "path": payload.path, "kind": payload.kind, "filename": payload.filename,
+            }
+            for payload in payloads
+            if payload.url and payload.path
+        }
 
     async def _parse(self, payloads: list[_Payload]) -> tuple[list[PageText], str, int, int, list[str]]:
         pages: list[PageText] = []
@@ -308,28 +351,60 @@ class DocumentProcessor:
 
     async def _embeddings_for(self, drafts: list[ChunkDraft]) -> tuple[dict[str, str], int, int]:
         """Return ``content_hash -> pgvector text``; reuse stored vectors where possible."""
-        hashes = sorted({draft.content_hash for draft in drafts})
+        vectors = await self._reusable_vectors(sorted({draft.content_hash for draft in drafts}))
+        reused = len(vectors)
+        unique_missing: dict[str, str] = {}
+        for draft in drafts:
+            if draft.content_hash not in vectors:
+                unique_missing.setdefault(draft.content_hash, draft.embedding_input)
+        if unique_missing:
+            vectors.update(await self._embed_new(unique_missing))
+        return vectors, len(unique_missing), reused
+
+    async def _reusable_vectors(self, hashes: list[str]) -> dict[str, str]:
+        """Stored vectors by content hash: indexed chunks plus the embedding cache."""
         async with self.database.session() as session:
             rows = await session.execute(
                 text(
-                    "SELECT DISTINCT ON (dc.content_hash) dc.content_hash, ce.embedding::text "
+                    "SELECT content_hash, embedding::text FROM embedding_cache "
+                    "WHERE model_key = :model_key AND content_hash = ANY(:hashes) "
+                    "UNION ALL (SELECT DISTINCT ON (dc.content_hash) dc.content_hash, ce.embedding::text "
                     "FROM chunk_embeddings ce JOIN document_chunks dc ON dc.id = ce.chunk_id "
-                    "WHERE ce.model_key = :model_key AND dc.content_hash = ANY(:hashes)"
+                    "WHERE ce.model_key = :model_key AND dc.content_hash = ANY(:hashes))"
                 ),
                 {"model_key": self.embedder.model_key, "hashes": hashes},
             )
-            vectors: dict[str, str] = {content_hash: vector for content_hash, vector in rows.all()}
-        reused = len(vectors)
-        missing = [draft for draft in drafts if draft.content_hash not in vectors]
-        unique_missing: dict[str, ChunkDraft] = {}
-        for draft in missing:
-            unique_missing.setdefault(draft.content_hash, draft)
-        if unique_missing:
-            batch = list(unique_missing.values())
-            embeddings = await self.embedder.embed_documents([draft.embedding_input for draft in batch])
-            for draft, embedding in zip(batch, embeddings):
-                vectors[draft.content_hash] = format_vector(embedding)
-        return vectors, len(unique_missing), reused
+            return {content_hash: vector for content_hash, vector in rows.all()}
+
+    async def _embed_new(self, items: dict[str, str]) -> dict[str, str]:
+        """Embed ``content_hash -> text`` one provider request at a time.
+
+        Each request's vectors are committed to ``embedding_cache`` right away, so a later
+        failure (quota, network) keeps what was already paid for; ``_persist`` removes them.
+        """
+        hashes = list(items)
+        vectors: dict[str, str] = {}
+        start = 0
+        for batch in self.embedder.document_batches(list(items.values())):
+            batch_hashes = hashes[start : start + len(batch)]
+            start += len(batch)
+            embeddings = await self.embedder.embed_documents(batch)
+            rows = [
+                {"model_key": self.embedder.model_key, "content_hash": content_hash, "embedding": format_vector(vector)}
+                for content_hash, vector in zip(batch_hashes, embeddings)
+            ]
+            async with self.database.session() as session:
+                await session.execute(
+                    text(
+                        "INSERT INTO embedding_cache (model_key, content_hash, embedding, created_at) "
+                        "VALUES (:model_key, :content_hash, CAST(:embedding AS vector), now()) "
+                        "ON CONFLICT DO NOTHING"
+                    ),
+                    rows,
+                )
+                await session.commit()
+            vectors.update({row["content_hash"]: row["embedding"] for row in rows})
+        return vectors
 
     async def _persist(
         self,
@@ -352,6 +427,7 @@ class DocumentProcessor:
             document = await session.get(Document, document_id)
             assert document is not None
             self._merge_metadata(document, enriched, extracted)
+            self._forget_retained_downloads(document)
             version = DocumentVersion(
                 id=uuid.uuid4(),
                 document_id=document.id,
@@ -442,6 +518,10 @@ class DocumentProcessor:
                 ),
                 embedding_rows,
             )
+            await session.execute(
+                text("DELETE FROM embedding_cache WHERE model_key = :model_key AND content_hash = ANY(:hashes)"),
+                {"model_key": self.embedder.model_key, "hashes": sorted(vectors)},
+            )
             relations = list(enriched.relations)
             if relations:
                 await repository.replace_relations(
@@ -512,6 +592,7 @@ class DocumentProcessor:
                     session, document_id=document.id, origin="source_metadata", relations=enriched.relations
                 )
             repository.ensure_identity(document)
+            self._forget_retained_downloads(document)
             document.crawl_status = "completed"
             document.processing_error = None
             document.last_crawled_at = utcnow()
@@ -555,24 +636,13 @@ class DocumentProcessor:
             if not rows:
                 break
             hashes = sorted({row.content_hash for row in rows})
-            async with self.database.session() as session:
-                existing = await session.execute(
-                    text(
-                        "SELECT DISTINCT ON (dc.content_hash) dc.content_hash, ce.embedding::text "
-                        "FROM chunk_embeddings ce JOIN document_chunks dc ON dc.id = ce.chunk_id "
-                        "WHERE ce.model_key = :model_key AND dc.content_hash = ANY(:hashes)"
-                    ),
-                    {"model_key": self.embedder.model_key, "hashes": hashes},
-                )
-                vectors = {content_hash: vector for content_hash, vector in existing.all()}
+            vectors = await self._reusable_vectors(hashes)
             to_embed: dict[str, str] = {}
             for row in rows:
                 if row.content_hash not in vectors:
                     to_embed.setdefault(row.content_hash, f"{row.heading}\n\n{row.text}" if row.heading else row.text)
             if to_embed:
-                embeddings = await self.embedder.embed_documents(list(to_embed.values()))
-                for content_hash, embedding in zip(to_embed, embeddings):
-                    vectors[content_hash] = format_vector(embedding)
+                vectors.update(await self._embed_new(to_embed))
             generated += len(to_embed)
             reused += len(rows) - sum(1 for row in rows if row.content_hash in to_embed)
             async with self.database.session() as session:
@@ -587,6 +657,10 @@ class DocumentProcessor:
                         for row in rows
                     ],
                 )
+                await session.execute(
+                    text("DELETE FROM embedding_cache WHERE model_key = :model_key AND content_hash = ANY(:hashes)"),
+                    {"model_key": self.embedder.model_key, "hashes": hashes},
+                )
                 await session.commit()
         return generated, reused
 
@@ -598,7 +672,20 @@ class DocumentProcessor:
         status_code = (error.details or {}).get("status_code")
         return error.code == "http_status" and status_code in {401, 403, 404, 410}
 
-    async def _mark_failed(self, document_id: uuid.UUID, error: AppError) -> None:
+    @staticmethod
+    def _remember_downloads(document: Document, payloads: list[_Payload]) -> None:
+        downloads = DocumentProcessor._retained_downloads(payloads)
+        if downloads:
+            document.source_metadata = {**(document.source_metadata or {}), "downloads": downloads}
+
+    @staticmethod
+    def _forget_retained_downloads(document: Document) -> None:
+        if "downloads" in (document.source_metadata or {}):
+            document.source_metadata = {
+                key: value for key, value in document.source_metadata.items() if key != "downloads"
+            }
+
+    async def _mark_failed(self, document_id: uuid.UUID, error: AppError, payloads: list[_Payload]) -> None:
         try:
             async with self.database.session() as session:
                 document = await session.get(Document, document_id)
@@ -612,6 +699,20 @@ class DocumentProcessor:
                     document.crawl_status = "skipped" if unavailable else "failed"
                     document.processing_error = f"[{error.stage}] {error.message}"[:4000]
                     document.last_crawled_at = utcnow()
+                    self._remember_downloads(document, payloads)
                     await session.commit()
         except Exception:
             logger.exception("mark_failed_error", extra={"document_id": str(document_id)})
+
+    async def _mark_deferred(self, document_id: uuid.UUID, error: AppError, payloads: list[_Payload]) -> None:
+        """The embedding quota ran out: keep the document pending so the next run resumes it."""
+        try:
+            async with self.database.session() as session:
+                document = await session.get(Document, document_id)
+                if document is not None:
+                    document.crawl_status = "pending"
+                    document.processing_error = f"[{error.stage}] {error.message}"[:4000]
+                    self._remember_downloads(document, payloads)
+                    await session.commit()
+        except Exception:
+            logger.exception("mark_deferred_error", extra={"document_id": str(document_id)})

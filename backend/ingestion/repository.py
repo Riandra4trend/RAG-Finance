@@ -21,6 +21,7 @@ from backend.ingestion import status as st
 from backend.ingestion.legal_metadata import (
     TYPE_ISSUERS,
     find_regulation_refs,
+    is_erratum_number,
     parse_identity,
 )
 from backend.sources.base import DiscoveredDocument, SourceDefinition
@@ -214,8 +215,8 @@ def fill_gaps(document: Document, values: dict[str, Any]) -> None:
 def identity_consistent(source_number: str | None, ref) -> bool:  # type: ignore[no-untyped-def]
     """Accept an identity found in the document text only if it agrees with the number the
     official source published (or the source published none)."""
-    if ref is None:
-        return False
+    if ref is None or is_erratum_number(source_number):
+        return False  # an erratum's text names the regulation it corrects
     if not source_number:
         return True
     digits_source = re.findall(r"\d+", source_number)

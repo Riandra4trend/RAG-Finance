@@ -7,6 +7,7 @@
           + W_rec  * recency        (only meaningful when the user asks for the latest)
           + W_title* title_match    (query terms found in the regulation's title/subject)
           + chunk-type prior        (regulation body > elucidation > attachments > preamble)
+          - W_off  * off_topic      (tax catalogue entries without a tax category)
 
 Every weight comes from settings (``RANKING_WEIGHT_*``) and every feature value is kept
 on the candidate, so the RAG debug view can explain exactly why a chunk ranked where it
@@ -82,11 +83,13 @@ def score_candidates(candidates: list[Candidate], analysis: QueryAnalysis, *, se
             metadata += 0.2
         if wanted_issuers and candidate.issuer in wanted_issuers:
             metadata += 0.2
-        if analysis.tax_types:
-            jenis = set((candidate.tags or {}).get("jenis_pajak", []))
-            if jenis.intersection(analysis.tax_types):
-                metadata += 0.2
+        jenis = (candidate.tags or {}).get("jenis_pajak")
+        if analysis.tax_types and jenis and set(jenis).intersection(analysis.tax_types):
+            metadata += 0.2
         metadata = min(metadata, 1.5)
+        # The DJP catalogue also lists laws without a tax category (Mata Uang, Mahkamah
+        # Agung, ...): down-rank them softly. A missing key means "not enriched yet".
+        off_topic = 1.0 if candidate.domain == "tax" and jenis is not None and not (set(jenis) - {"Lainnya"}) else 0.0
         recency = 0.0
         if candidate.year and newest_year > oldest_year:
             recency = (candidate.year - oldest_year) / (newest_year - oldest_year)
@@ -102,6 +105,7 @@ def score_candidates(candidates: list[Candidate], analysis: QueryAnalysis, *, se
             "recency": round(recency, 4),
             "title_match": round(title, 4),
             "chunk_prior": prior,
+            "off_topic": off_topic,
         }
         candidate.score = (
             candidate.relevance
@@ -111,6 +115,7 @@ def score_candidates(candidates: list[Candidate], analysis: QueryAnalysis, *, se
             + recency_weight * recency
             + settings.ranking_weight_title * title
             + prior
+            - settings.ranking_weight_off_topic * off_topic
         )
 
 

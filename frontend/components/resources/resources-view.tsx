@@ -44,6 +44,12 @@ export function ResourcesView() {
 
   const q = url.get("q");
   const [searchText, setSearchText] = useState(q);
+  const [syncedQ, setSyncedQ] = useState(q);
+  if (syncedQ !== q) {
+    // The URL changed without a remount (back/forward or the sidebar link): show what it holds.
+    setSyncedQ(q);
+    setSearchText(q);
+  }
   const { set } = url;
 
   const domain = url.get("domain");

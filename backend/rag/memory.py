@@ -6,7 +6,8 @@ The model never receives the whole conversation. It gets:
 
 Old turns are summarised (LLM, or an extractive fallback) once the unsummarised part
 grows beyond ``MEMORY_SUMMARIZE_AFTER_MESSAGES``. Citation markers are stripped from
-earlier answers because their numbers referred to earlier evidence.
+earlier answers because their numbers referred to earlier evidence, and earlier no-answer
+turns are replaced by a neutral placeholder.
 """
 
 import logging
@@ -17,10 +18,13 @@ from backend.db.models import Message
 from backend.ingestion.text import truncate_to_tokens
 from backend.llm.openrouter import OpenRouterClient
 from backend.models.llm import ChatMessage
-from backend.rag.prompts import CONDENSE_PROMPT, SUMMARY_PROMPT
+from backend.rag.prompts import CONDENSE_PROMPT, NO_EVIDENCE_ANSWER, SUMMARY_PROMPT
 
 logger = logging.getLogger(__name__)
 _MARKER = re.compile(r"\s?\[\d{1,3}(?:\s*[,;–-]\s*\d{1,3})*\]")
+# Replaces no-answer turns in the prompt history: repeating the refusal text primes the
+# model to refuse the next question too.
+NO_ANSWER_PLACEHOLDER = "(Pertanyaan sebelumnya belum terjawab: sumber resmi yang terindeks tidak memadai.)"
 
 
 class ConversationMemory:
@@ -33,7 +37,13 @@ class ConversationMemory:
         recent = usable[-self.settings.memory_recent_messages :]
         history: list[ChatMessage] = []
         for message in recent:
-            content = _MARKER.sub("", message.content) if message.role == "assistant" else message.content
+            content = message.content
+            if message.role == "assistant":
+                # The text prefix only identifies older messages saved without an answer_mode:
+                # a grounded answer may open with that sentence and then cite what the sources cover.
+                mode = (message.meta or {}).get("answer_mode")
+                no_answer = mode == "no_answer" or (mode is None and content.startswith(NO_EVIDENCE_ANSWER))
+                content = NO_ANSWER_PLACEHOLDER if no_answer else _MARKER.sub("", content)
             history.append(
                 ChatMessage(
                     role="assistant" if message.role == "assistant" else "user",

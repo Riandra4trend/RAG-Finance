@@ -192,7 +192,7 @@
      "chat"
     ],
     "summary": "Chat Stream",
-    "description": "Server-Sent Events: conversation, status, analysis, sources, token*, done | error.",
+    "description": "Server-Sent Events: conversation, status, analysis, sources, [answer_mode], token*, done | error.",
     "operationId": "chat_stream_api_chat_stream_post",
     "requestBody": {
      "content": {
@@ -1899,6 +1899,10 @@
       "type": "boolean",
       "title": "Llm Configured"
      },
+     "general_knowledge_fallback": {
+      "type": "boolean",
+      "title": "General Knowledge Fallback"
+     },
      "embedding_model": {
       "type": "string",
       "title": "Embedding Model"
@@ -1933,6 +1937,7 @@
      "models",
      "default_model",
      "llm_configured",
+     "general_knowledge_fallback",
      "embedding_model",
      "reranker",
      "ocr_available",
@@ -2127,6 +2132,15 @@
       "type": "string",
       "title": "Answer"
      },
+     "answer_mode": {
+      "type": "string",
+      "enum": [
+       "grounded",
+       "general",
+       "no_answer"
+      ],
+      "title": "Answer Mode"
+     },
      "citations": {
       "items": {
        "additionalProperties": true,
@@ -2210,6 +2224,7 @@
      "conversation_id",
      "message_id",
      "answer",
+     "answer_mode",
      "citations",
      "warnings",
      "unverified_references",

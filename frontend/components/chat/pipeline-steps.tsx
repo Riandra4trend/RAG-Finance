@@ -44,7 +44,7 @@ export function PipelineSteps({ stage, stageMessage, outcome, skippedGeneration 
         : `${stageMessage ?? current.label}…`;
 
   return (
-    <div>
+    <div className="select-none">
       <p role="status" aria-live="polite" className="sr-only">
         {announcement}
       </p>

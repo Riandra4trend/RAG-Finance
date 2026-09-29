@@ -19,6 +19,7 @@ import { redirectOnUnauthorized } from "@/lib/auth";
 import { streamChat } from "@/lib/api/endpoints";
 import type {
   AnalysisEvent,
+  AnswerMode,
   ChatRequest,
   Citation,
   DoneEvent,
@@ -43,6 +44,8 @@ export interface LiveTurn {
   sources: Citation[];
   nearMisses: Citation[];
   isSufficient: boolean | null;
+  /** Set by the `answer_mode` event (general / no-answer) or by `done`. */
+  answerMode: AnswerMode | null;
   answer: string;
   done: DoneEvent | null;
   error: StreamErrorEvent | null;
@@ -138,6 +141,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         sources: [],
         nearMisses: [],
         isSufficient: null,
+        answerMode: null,
         answer: "",
         done: null,
         error: null,
@@ -180,6 +184,23 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                 isSufficient: event.data.is_sufficient,
               }));
               break;
+            case "answer_mode":
+              // A general or no-answer text replaces whatever was streamed so far (e.g. a refusal).
+              // A general answer cites nothing: the evidence it replaced becomes the closest sources,
+              // as `done` reports them (and as they stay if the answer is stopped or fails).
+              update(key, (current) =>
+                event.data.mode === "general"
+                  ? {
+                      answerMode: event.data.mode,
+                      answer: "",
+                      sources: [],
+                      nearMisses: current.nearMisses.length
+                        ? current.nearMisses
+                        : [...current.sources].sort((a, b) => b.score - a.score).slice(0, 3),
+                    }
+                  : { answerMode: event.data.mode, answer: "" },
+              );
+              break;
             case "token":
               update(key, (current) => ({ answer: current.answer + event.data.text }));
               break;
@@ -191,6 +212,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                 sources: event.data.citations,
                 nearMisses: event.data.near_misses,
                 isSufficient: event.data.is_sufficient,
+                // Older servers send no answer_mode; the thread then derives it from is_sufficient.
+                answerMode: event.data.answer_mode ?? null,
                 assistantMessageId: event.data.message_id,
                 status: "done",
               }));

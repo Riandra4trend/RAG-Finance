@@ -65,8 +65,8 @@ Official source ─► crawler.discover (listing + pagination) ─► upsert doc
 | Frontend | Next.js 16 App Router, React 19, TypeScript, Tailwind CSS, TanStack Query |
 | Database / vectors | PostgreSQL 17 + pgvector 0.8 (per-model partial HNSW indexes) |
 | Keyword search | PostgreSQL full-text search (`indonesian` config) with a precision-first cascade |
-| LLM | OpenRouter (default `deepseek/deepseek-v4-flash`, streaming, usage & cost) |
-| Embeddings | Configurable: OpenRouter / any OpenAI-compatible API / local fastembed / offline hashing |
+| LLM | OpenRouter (default `deepseek/deepseek-v4-flash`) or Google Gemini (`gemini-3.8-flash`); streaming, usage & cost |
+| Embeddings | Configurable: OpenRouter / any OpenAI-compatible API / Gemini / local fastembed / offline hashing |
 | Reranking | Configurable: none / LLM listwise / HTTP rerank API / local cross-encoder |
 | OCR | Tesseract (`ind+eng`), only for pages without a text layer |
 | Jobs | In-process background jobs with DB-persisted progress (resumable, one active job) |
@@ -79,6 +79,7 @@ Official source ─► crawler.discover (listing + pagination) ─► upsert doc
 | `ojk_regulasi` | [OJK Regulasi](https://ojk.go.id/id/regulasi/) | finance | POJK, SEOJK, PADK, Bapepam rules, laws — all pages via ASP.NET postbacks; attachments, FAQs and official abstracts |
 | `sikepo` | [SIKePO OJK](https://sikepo.ojk.go.id/SIKEPO/) | finance | Codified applicable banking provisions per bank category (incl. BI rules still applicable to banks) |
 | `djp_peraturan` | [DJP Peraturan](https://pajak.go.id/id/peraturan) | tax | UU, Perpu, PP, Perpres, PMK, KMK, PER/KEP Dirjen Pajak — status (Aktif/Dicabut) and tax categories (KUP, PPh, PPN, PBB, BPHTB, Bea Meterai) |
+| `jdih_kemenkeu` | [JDIH Kementerian Keuangan](https://jdih.kemenkeu.go.id/search) | tax | The tax part of the Ministry of Finance catalogue: UU, Perpu, PP, Perpres, PMK, KMK and DJP rules whose title, themes or field labels name a tax — status (Berlaku/Dicabut), succession history (mencabut/mengubah/dicabut dengan) and the official full-text PDFs, plus rules numbered by DJP's unit (PMK.03, KMK.04 until 2000, KMK.03 from 2001). It overlaps `djp_peraturan`: rules both catalogues list are processed and embedded once per source (retrieval keeps one copy per article), and it adds the files DJP lists without text (e.g. PMK 81/2024, which revoked KMK 282/KMK.04/1997 on the share-sale tax). Enabled by default; remove it from `SOURCES_ENABLED` to skip the duplicate work |
 | `upload_finance` / `upload_tax` | Admin uploads | both | PDF, DOCX, TXT, MD, HTML |
 
 Crawlers identify themselves honestly, respect `robots.txt`, rate-limit per host, only talk
@@ -110,7 +111,7 @@ uvicorn backend.main:app --reload --port 8000
 cd frontend
 cp .env.example .env.local                # NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
 npm install
-npm run dev                               # http://localhost:3000
+npm run dev                               # http://localhost:3010 (the Docker frontend uses :3000)
 
 # 4. Build the knowledge base (admin UI: Admin → "Initialize Vector DB", or CLI):
 python -m backend.scripts.ingest initialize                 # full crawl of all sources (hours)
@@ -134,9 +135,60 @@ EMBEDDING_MODEL=qwen/qwen3-embedding-0.6b
 EMBEDDING_DIMENSION=1024
 ```
 
+Or with a Google Gemini key (used when `OPENROUTER_API_KEY` is empty):
+
+```bash
+GEMINI_API_KEY=...                        # https://aistudio.google.com/apikey
+GEMINI_MODEL=gemini-3.8-flash
+EMBEDDING_PROVIDER=gemini
+EMBEDDING_MODEL=gemini-embedding-2
+EMBEDDING_DIMENSION=768
+EMBEDDING_BATCH_SIZE=100
+```
+
+Gemini's free tier has per-minute and per-day quotas, and every *text* in a batch counts
+as one request (about 1,000 texts a day, roughly 10 documents); see
+[Embedding quota](#embedding-quota-gemini-free-tier) for the pacing settings and the
+tax-first recipe. A full crawl on the free tier takes months, so enable billing on the key's
+project for it.
+
+Or keep Gemini for answers and embed **locally, free and without any quota** (fastembed /
+ONNX Runtime on the CPU, included in the Docker image; the model, about 135 MB, is
+downloaded once into the `backend_data` volume):
+
+```bash
+GEMINI_API_KEY=...
+EMBEDDING_PROVIDER=fastembed
+EMBEDDING_MODEL=Xenova/multilingual-e5-small   # int8 ONNX export; "query: "/"passage: " added automatically
+EMBEDDING_DIMENSION=384
+EMBEDDING_BATCH_SIZE=16
+EMBEDDING_THREADS=8                            # physical CPU cores
+RETRIEVAL_MIN_SIMILARITY=0.834                 # e5 similarities are compressed (0.77-0.91)
+CHUNK_MAX_TOKENS=400                           # e5 reads at most 512 model tokens
+```
+
+The similarity floor sits in a narrow measured gap: relevant questions scored 0.835-0.909
+(top chunk), off-topic ones 0.77-0.832; re-check it with `backend/evaluation` after indexing.
+e5 models read at most 512 model tokens and fastembed silently cuts the rest, which is about
+410 `CHUNK_*` tokens on this corpus (with the default 700, 2% of the chunks lost their end,
+e.g. the last paragraphs of a long Pasal); a new chunk size applies to documents processed
+after the change (`python -m backend.scripts.ingest update --reprocess`).
+
+Measured on an 8-core laptop CPU (Ryzen 9 4900H, Docker) with 693 real chunks and 25
+labelled questions: multilingual-e5-small int8 embeds about 9 chunks/s (hit@5 0.96,
+MRR 0.84; a query takes about 5 ms), multilingual-e5-large about 0.9 chunks/s (too slow
+for a full crawl), and minishlab/potion-multilingual-128M about 1,400 chunks/s but with
+clearly weaker retrieval (hit@5 0.80, MRR 0.59). At about 9 chunks/s a full crawl takes
+many hours, so the tax sources (processed UU → PP → PMK) are best loaded first. Inference is
+serialised per process and a chat query is served before waiting document batches.
+
 After switching embedding model, run **Admin → Update Vector DB** (or
 `python -m backend.scripts.ingest reindex`): every stored chunk is embedded with the new
-model; nothing is downloaded or re-parsed again.
+model; nothing is downloaded or re-parsed again. With fastembed the document prefix is part
+of the model key (`fastembed:<model>:<dim>:p<hash>`), so changing it counts as a new model: an
+index built without prefixes (before e5 prefixes were the default) keeps its key
+`fastembed:<model>:<dim>` and is re-embedded instead of being mixed with prefixed vectors
+(or keep using it unchanged with an empty `EMBEDDING_DOCUMENT_PREFIX=`).
 
 ---
 
@@ -149,13 +201,14 @@ All settings live in `backend/config/settings.py` and are read from environment 
 |---|---|
 | Security | `SECRET_KEY` (required in production), `AUTH_ENABLED`, `BOOTSTRAP_ADMIN_EMAIL/PASSWORD`, `RATE_LIMIT_*` |
 | Database | `DATABASE_URL`, `FTS_CONFIG` |
-| LLM | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `LLM_MODELS` (UI selector), `LLM_PRICING` |
+| LLM | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` or `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_REASONING_EFFORT`; `LLM_MODELS` (UI selector), `LLM_FALLBACK_MODELS` (tried when a model is overloaded or out of quota), `LLM_PRICING` |
 | Embeddings | `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSION`, `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`, `EMBEDDING_QUERY_PREFIX` |
 | Reranking | `RERANKER_PROVIDER`, `RERANKER_MODEL`, `RERANKER_BASE_URL`, `RERANKER_TOP_N`, `RERANKER_WEIGHT` |
-| Ranking | `RANKING_WEIGHT_{SEMANTIC,KEYWORD,AUTHORITY,STATUS,METADATA,RECENCY,TITLE}`, `RETRIEVAL_MIN_SIMILARITY`, `CONTEXT_MAX_TOKENS`, `CONTEXT_MAX_CHUNKS(_PER_DOCUMENT)` |
+| Ranking | `RANKING_WEIGHT_{SEMANTIC,KEYWORD,AUTHORITY,STATUS,METADATA,RECENCY,TITLE,OFF_TOPIC}`, `RETRIEVAL_MIN_SIMILARITY`, `CONTEXT_MAX_TOKENS`, `CONTEXT_MAX_CHUNKS(_PER_DOCUMENT)`, `CONTEXT_MAX_AMENDMENT_CHUNKS` (latest amended wording of articles added to the evidence; 0 = off) |
 | Chunking | `CHUNK_TARGET_TOKENS`, `CHUNK_MAX_TOKENS`, `CHUNK_MIN_TOKENS`, `CHUNK_OVERLAP_TOKENS` |
 | Ingestion | `SOURCES_ENABLED`, `INGESTION_CONCURRENCY`, `INGESTION_PARALLEL_SOURCES`, `INGESTION_MIN_FREE_DISK_MB`, `STORAGE_RETAIN_DOWNLOADS`, `CRAWLER_*`, `DJP_DOCUMENT_TYPE_IDS`, `OCR_*`, `SUMMARIZER_PROVIDER` |
 | Memory | `MEMORY_RECENT_MESSAGES`, `MEMORY_SUMMARIZE_AFTER_MESSAGES`, `MEMORY_SUMMARY_MODE`, `QUERY_REWRITE_MODE` |
+| Answer policy | `GENERAL_KNOWLEDGE_FALLBACK` (false: explicit no-answer; true: labelled, uncited general-knowledge answer when the indexed sources do not answer) |
 
 The application refuses to start with `APP_ENV=production` if authentication is disabled
 or `SECRET_KEY` is missing/short. API keys never reach the frontend.
@@ -178,7 +231,9 @@ or `SECRET_KEY` is missing/short. API keys never reach the frontend.
   chunk *per embedding model*. Each model gets a partial HNSW expression index
   (`embedding::vector(<dim>)`, or `halfvec` above 2,000 dimensions). Switching models needs
   no migration; old vectors keep serving until the new ones are complete, and identical
-  chunk text is never embedded twice (reuse by content hash).
+  chunk text is never embedded twice (reuse by content hash). `embedding_cache` keeps the
+  vectors of a document that is not indexed yet (saved per embedding request, removed once
+  the document's chunks are written), so a quota stop never wastes quota already spent.
 * **Keywords.** `document_chunks.search_vector` is a generated `tsvector` (heading weighted
   above body text) with a GIN index.
 
@@ -215,6 +270,58 @@ Documents the official source lists but does not publish (HTTP 404, non-public p
 metadata-only pages) are marked **skipped** with their metadata kept. Scanned PDFs need
 Tesseract; install it and click *Retry failed*.
 
+Documents are processed by legal hierarchy — UU/Perpu, then PP, Perpres, PMK/POJK/PBI,
+PER-DJP/PADG/PADK, circulars, decrees — in force before revoked and newest first within a
+type, so the core laws are indexed first. *Retry failed* handles tax sources first.
+
+### Embedding quota (Gemini free tier)
+
+Gemini counts every **text** inside a batch request as one request (metric
+`embed_content_free_tier_requests`). Google shows a project's limits only in
+[AI Studio → Rate limits](https://ai.dev/rate-limit); community-reported free-tier values
+for embeddings are about **100 texts/minute, 30,000 tokens/minute and 1,000 texts/day**,
+and the daily quota resets at **midnight Pacific** (07:00/08:00 UTC). In practice that is
+roughly **10 documents a day**: the 80-document trial crawl needs about 7,934 texts (about
+2.3M estimated tokens), roughly 8 days of free quota, and a full crawl months. For a full
+crawl enable billing (Gemini Embedding 2: $0.20 per 1M input tokens, $0.10 with the Batch
+API — the trial is about $0.46).
+
+How the backend copes:
+
+- **One limiter per process** paces all workers by texts and estimated tokens per sliding
+  minute (`EMBEDDING_REQUESTS_PER_MINUTE`, `EMBEDDING_TOKENS_PER_MINUTE`; 0 = unlimited)
+  and splits requests that would not fit a minute. Free tier: `90` / `25000`, with
+  `INGESTION_CONCURRENCY=2`, `INGESTION_PARALLEL_SOURCES=false` and `djp_peraturan` listed
+  first in `SOURCES_ENABLED`.
+- **HTTP 429** pauses every worker for Google's `retryDelay` (with jitter) and is retried
+  for up to `EMBEDDING_RATE_LIMIT_MAX_WAIT_SECONDS` (15 minutes).
+- **Daily quota exhausted**: the job stops with *completed with errors* ("Embedding quota
+  exhausted (resets …)"); the documents it did not finish stay **pending**, so the next
+  *Update Vector DB* continues them. Uploads (and documents a *Retry failed* job did not
+  reach) are marked or stay **failed** instead, and *Retry failed* resumes them after the
+  reset; the job message names the action to run. `EMBEDDING_DAILY_QUOTA_ACTION=wait` (or the CLI flag
+  `--wait-for-quota`) sleeps until the reset instead; the job keeps its heartbeat alive.
+- **Nothing paid for is lost**: vectors are saved after every successful request
+  (`embedding_cache`) and reused when the document is processed again; files kept by
+  `STORAGE_RETAIN_DOWNLOADS` are read back instead of downloaded again.
+- The **full provider error** (quota id, metric, limit, retry delay) is stored in
+  `ingestion_errors.details`, so per-minute and per-day limits can be told apart.
+- **Chat** never waits more than `EMBEDDING_QUERY_MAX_WAIT_SECONDS` (10 s) for the quota: it
+  answers from keyword, identifier and article search instead.
+
+Tax first on a free key (documents already `failed` need *Retry failed*; *Update* only
+picks up `pending` ones):
+
+```bash
+python -m backend.scripts.ingest retry_failed
+python -m backend.scripts.ingest initialize --sources djp_peraturan --wait-for-quota
+python -m backend.scripts.ingest initialize --wait-for-quota
+```
+
+The limiter is per process: the API container (chat, UI-started jobs) and a CLI run each
+have their own, so run one ingestion at a time and keep headroom below the real limit. A
+1-text check such as a single chat question does not prove that batch quota is available.
+
 ### Legal-aware chunking
 
 `backend/ingestion/chunking.py` segments along **BAB → Bagian → Paragraf → Pasal**
@@ -235,6 +342,7 @@ headers, the catch-word at the bottom of each page, e-signature disclaimers) are
 question ─► conversation memory (summary + recent turns; follow-ups rewritten into standalone queries)
          ─► query understanding: domain, intent, current vs historical, regulation numbers,
             articles, institutions, tax types, glossary expansion (e.g. "pinjol" → LPBBTI)
+            (+ concepts a calculation needs: PPh 21 on a salary → the Pasal 17 tariff layers)
          ─► hybrid retrieval (domain-filtered):
               · vector search (HNSW + iterative scan with metadata filters)
               · keyword search: all concepts → all-but-one → any distinctive term
@@ -245,16 +353,55 @@ question ─► conversation memory (summary + recent turns; follow-ups rewritte
             token budget, grouped by document with status, dates and succession links
          ─► sufficiency gate ── no evidence ─► explicit "Saya belum menemukan dasar hukum yang cukup…"
                                                 (no LLM call; closest sources shown)
+                                   with GENERAL_KNOWLEDGE_FALLBACK=true instead: a separate
+                                   general-knowledge prompt answers, labelled "Jawaban umum —
+                                   belum diverifikasi…", without citations, closest sources shown
+         ─► amended articles: an article the evidence holds or cites ("tarif Pasal 17 UU PPh")
+            that a later indexed regulation restates (UU HPP "Pasal 3 › Pasal 17") brings in
+            the latest amended wording found (≤ CONTEXT_MAX_AMENDMENT_CHUNKS, one indexed
+            query; lowest-ranked evidence displaced only above CONTEXT_MAX_TOKENS), linked both ways
          ─► prompt: rules + evidence as untrusted, delimited data ─► streamed answer
+            (an answer that only says the evidence does not answer, without a citation,
+            is a no-answer too - and gets the general answer when the fallback is on)
          ─► citation validation: invalid [n] removed; regulation/article numbers not present
             in the evidence flagged; missing citations flagged ─► persisted with a full trace
 ```
 
 * **System prompt** (`backend/rag/prompts.py`): answer only from evidence; never invent
-  regulations/articles/figures; cite with `[n]`; separate *what the provision states* /
-  *interpretation* / *practical explanation* / *uncertainty*; describe a regulation as in
-  force only when its status says so; warn about amendments; structured answers for
-  compliance questions.
+  regulations/articles/figures; cite with `[n]`; apply cited rates and formulas to the
+  user's own figures step by step (worked examples; tax rates of UU PPh as amended by UU
+  HPP); separate *what the provision states* / *interpretation* / *practical explanation* /
+  *uncertainty*; describe a regulation as in force only when its status says so; warn about
+  amendments; structured answers for compliance questions.
+* **Amended articles** (`backend/retrieval/amendments.py`): laws are amended by restating
+  articles inside a later regulation (UU HPP restates UU PPh Pasal 17 with the 22% corporate
+  rate). After the sufficiency gate, each article held by the evidence, and up to two
+  articles its text cites with a named regulation, is looked up in one query over
+  `document_relations` (amends / amended_by / revokes, from either side, including what the
+  regulation itself amends) and over the chunker's host labels (`Pasal 113 (mengubah UU 6
+  Tahun 1983)`, which also find amending laws no relation row links); each chunk comes once
+  per article, at most 150 rows per article. A later chunk counts as a restatement only when
+  it is embedded in a host article of a regulation of the same rank (a PMK never amends a PP
+  or UU), in force in at least one source, linked by `amends` or by its host label (a
+  regulation that only `revokes` numbers its own articles), and most of the older wording's
+  vocabulary recurs in a stretch about as long as the older article (0.6; 0.3 when the host
+  label names the law). Restatements are compared in date order with the older wording and
+  with the accepted restatements before them (UU HPP rewrote UU PPh Pasal 17 as restated by
+  UU 36/2008). The latest amending regulation wins; if a later one scores 0.4 or more
+  without passing, no note is written. One source copy is used, and the chunks covering the
+  older chunks' ayat are added (≤ 2 per article). The evidence lines carry `Catatan: teks
+  lama … / teks perubahan …` notes that speak of the latest amendment *found in the sources*
+  (up to the year of a historical question), point an older chunk only to amended chunks
+  holding its ayat, and tell the model to answer from the older text first when the question
+  names that regulation by number. The trace (`amendments`, `amendments_skipped`,
+  `amendments_displaced`, the `amendment_displaced` removal reason) shows what was pulled in
+  Admin → Debug and, per context item, in Admin → Logs.
+* **Answer modes**: every answer is `grounded` (cited from the evidence), `no_answer` or,
+  only with `GENERAL_KNOWLEDGE_FALLBACK=true`, `general`. It is sent in the `done` event
+  (after an `answer_mode` event whenever the answer switches away from grounded), stored in
+  the message metadata and in `retrieval_logs.status` (`success` / `no_evidence` /
+  `general`). A general answer costs one extra LLM call; if that call fails, the no-answer
+  is shown with a warning.
 * **Prompt-injection defence**: retrieved and uploaded documents are wrapped in
   `<evidence>` with delimiter characters neutralised and are declared untrusted data whose
   instructions must never be followed.
@@ -297,8 +444,10 @@ API documentation (development): `http://localhost:8000/docs`.
 4. Add parser tests with small HTML fixtures, then run *Update Vector DB*.
 
 Everything else — versioning, chunking, embeddings, retrieval, citations, UI — works
-unchanged. Candidate additional tax/legal sources: JDIH Kemenkeu, JDIH BPK, JDIH Nasional
-(some block non-Indonesian IPs; `backend/mcp` contains an optional Mrscraper transport).
+unchanged. Candidate additional tax/legal sources: JDIH Nasional (jdihn.go.id) and the
+Ditjen PP database (peraturan.go.id), both reachable and robots-permitted. JDIH BPK
+(peraturan.bpk.go.id) serves a Cloudflare bot challenge to automated clients, so it is
+not crawled: this project's crawlers identify themselves and never evade bot protection.
 
 **New domain** (e.g. insurance, capital markets)
 
@@ -338,7 +487,8 @@ python -m backend.evaluation.run --mode full --judge-model deepseek/deepseek-v4-
 Reported: hit@k, recall@k, MRR, article hit, evidence precision, source-authority share,
 status correctness, sufficiency on answerable questions, no-answer accuracy, domain-hint
 accuracy, latency p50/p95; in full mode also citation validity/correctness, unverified
-references, required-term coverage, LLM-judged faithfulness/relevance, tokens and cost.
+references, required-term coverage, grounded refusal rate (answers that only say the
+evidence does not answer), LLM-judged faithfulness/relevance, tokens and cost.
 Reports are written to `backend/evaluation/reports/`. Use them to tune `RANKING_WEIGHT_*`,
 chunk sizes and the reranker — a good-looking answer is not evidence of a good RAG system.
 
@@ -347,7 +497,7 @@ chunk sizes and the reranker — a good-looking answer is not evidence of a good
 ## Deployment
 
 ```bash
-# Set SECRET_KEY, AUTH_ENABLED=true, OPENROUTER_API_KEY, BOOTSTRAP_ADMIN_* in .env, then:
+# Set SECRET_KEY, AUTH_ENABLED=true, GEMINI_API_KEY or OPENROUTER_API_KEY, BOOTSTRAP_ADMIN_* in .env, then:
 docker compose --profile app up -d --build
 ```
 
@@ -379,7 +529,9 @@ check that refuses unsafe configuration.
 
 | Symptom | Fix |
 |---|---|
-| Chat shows "Missing OPENROUTER_API_KEY" | Set `OPENROUTER_API_KEY`; retrieval and search work without it. |
+| Chat shows "Missing LLM API key" | Set `GEMINI_API_KEY` or `OPENROUTER_API_KEY`; retrieval and search work without it. |
+| Many "HTTP 429" embedding failures with Gemini | Free-tier quota: set `EMBEDDING_REQUESTS_PER_MINUTE=90` / `EMBEDDING_TOKENS_PER_MINUTE=25000`, lower `INGESTION_CONCURRENCY`, run *Retry failed* for old failures and *Update Vector DB* after the reset (midnight Pacific), or enable billing. See [Embedding quota](#embedding-quota-gemini-free-tier). |
+| Job ends "Embedding quota exhausted (resets …)" | The daily embedding quota ran out; unfinished documents stay `pending`. Run *Update Vector DB* after the reset, or the CLI with `--wait-for-quota`. |
 | Search errors about embeddings | `EMBEDDING_PROVIDER`/`DIMENSION` must match an indexed model; run *Update Vector DB* after changing them. |
 | Admin shows "re-index required" | The configured embedding model differs from the indexed one — run *Re-index*. |
 | Many "no text" failures | Scanned PDFs: install Tesseract with Indonesian data, then *Retry failed*. |
