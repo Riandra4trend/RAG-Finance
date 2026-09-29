@@ -16,7 +16,7 @@ ingestion/    ETL: http client, validation, parsing/OCR, metadata, chunking, sum
 llm/          OpenRouter client (streaming, usage/cost)
 migrations/   Alembic
 rag/          prompts, citation validation, conversation memory, chat orchestration
-retrieval/    query understanding, glossary, hybrid search, ranking, reranking, context
+retrieval/    query understanding, glossary, hybrid search, ranking, reranking, context, amended articles
 scripts/      ingest, create_user, maintenance, smoke tests
 security/     rate limiting
 services/     conversations, resources, admin statistics
