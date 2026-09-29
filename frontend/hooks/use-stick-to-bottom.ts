@@ -6,7 +6,8 @@ const THRESHOLD_PX = 80;
 
 /**
  * Keep a scroll container pinned to the bottom while content grows, but only when the
- * reader is already near the bottom. Exposes `isAtBottom` for a "Scroll to latest" control.
+ * reader is already near the bottom and is not selecting text in it. Exposes `isAtBottom`
+ * for a "Scroll to latest" control.
  */
 export function useStickToBottom<T extends HTMLElement>(contentVersion: unknown) {
   const ref = useRef<T | null>(null);
@@ -31,6 +32,9 @@ export function useStickToBottom<T extends HTMLElement>(contentVersion: unknown)
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node || !atBottomRef.current) return;
+    // Do not move the view while the reader is selecting text in it; following resumes afterwards.
+    const selection = document.getSelection();
+    if (selection && !selection.isCollapsed && selection.anchorNode && node.contains(selection.anchorNode)) return;
     node.scrollTop = node.scrollHeight;
   }, [contentVersion]);
 

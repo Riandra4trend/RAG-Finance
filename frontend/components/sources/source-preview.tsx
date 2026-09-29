@@ -104,7 +104,7 @@ function SourcePreviewBody({ citation }: { citation: Citation }) {
         <a href={href} target="_blank" rel="noopener noreferrer" className={buttonVariants({ className: "w-full sm:w-auto" })}>
           Open official document
           <ArrowUpRight aria-hidden="true" />
-          <span className="sr-only">(opens in a new tab)</span>
+          <span className="sr-only select-none">(opens in a new tab)</span>
         </a>
       ) : (
         <p className="text-sm text-muted-foreground">No official link is available for this source.</p>

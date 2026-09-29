@@ -118,7 +118,7 @@ export const CitationCard = forwardRef<HTMLElement, CitationCardProps>(function 
           >
             Official document
             <ArrowUpRight className="size-3.5" aria-hidden="true" />
-            <span className="sr-only">(opens in a new tab)</span>
+            <span className="sr-only select-none">(opens in a new tab)</span>
           </a>
         ) : null}
       </div>

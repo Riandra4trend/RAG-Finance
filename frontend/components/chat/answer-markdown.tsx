@@ -13,7 +13,12 @@ import type { Citation } from "@/types/api";
 interface AnswerMarkdownProps {
   content: string;
   citations: Citation[];
-  onSelectCitation: (number: number) => void;
+  itemKey: string;
+  /**
+   * Must be referentially stable: it feeds the memoized `components`, and a new `components.a`
+   * would remount every chip and link (dropping a text selection) on each render.
+   */
+  onSelectCitation: (itemKey: string, number: number) => void;
 }
 
 function ExternalAnchor({ href, children }: { href?: string; children?: ReactNode }) {
@@ -26,8 +31,13 @@ function ExternalAnchor({ href, children }: { href?: string; children?: ReactNod
   );
 }
 
-/** Markdown answer with `[n]` markers rendered as citation chips. No raw HTML is ever rendered. */
-export const AnswerMarkdown = memo(function AnswerMarkdown({ content, citations, onSelectCitation }: AnswerMarkdownProps) {
+/** Markdown answer with `[n]` markers rendered as citation chips. No raw HTML or image is ever rendered. */
+export const AnswerMarkdown = memo(function AnswerMarkdown({
+  content,
+  citations,
+  itemKey,
+  onSelectCitation,
+}: AnswerMarkdownProps) {
   const byNumber = useMemo(() => new Map(citations.map((citation) => [citation.number, citation])), [citations]);
   const numbers = useMemo(() => new Set(byNumber.keys()), [byNumber]);
 
@@ -36,12 +46,17 @@ export const AnswerMarkdown = memo(function AnswerMarkdown({ content, citations,
       a: ({ href, children }) => {
         if (href?.startsWith(CITATION_HREF_PREFIX)) {
           const citation = byNumber.get(Number(href.slice(CITATION_HREF_PREFIX.length)));
-          if (citation) return <CitationChip citation={citation} onSelect={onSelectCitation} />;
+          if (citation) {
+            return <CitationChip citation={citation} onSelect={(number) => onSelectCitation(itemKey, number)} />;
+          }
         }
         return <ExternalAnchor href={href}>{children}</ExternalAnchor>;
       },
+      // An image would load with no click: a model-written URL could track the reader or carry
+      // their data to a third party. Only its alt text is shown.
+      img: ({ alt }) => (alt ? <span>{alt}</span> : null),
     }),
-    [byNumber, onSelectCitation],
+    [byNumber, itemKey, onSelectCitation],
   );
 
   return (

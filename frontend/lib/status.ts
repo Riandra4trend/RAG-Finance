@@ -32,6 +32,7 @@ const PROCESSING: Record<string, { label: string; tone: StatusTone }> = {
   interrupted: { label: "Interrupted", tone: "danger" },
   success: { label: "Success", tone: "success" },
   no_evidence: { label: "No evidence", tone: "warning" },
+  general: { label: "General answer", tone: "warning" },
   error: { label: "Error", tone: "danger" },
   stopped: { label: "Stopped", tone: "muted" },
 };
