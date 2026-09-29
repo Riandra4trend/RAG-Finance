@@ -126,6 +126,10 @@ class Evidence:
     number: int
     candidate: Candidate
     relations: list[dict[str, str]] = field(default_factory=list)
+    # Links between older and current wording of an amended article (retrieval/amendments.py):
+    # {"role": "superseded" | "amending" | "cited", "article", "regulation", "amended_by",
+    #  "numbers": evidence numbers of the other side}
+    amendments: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass

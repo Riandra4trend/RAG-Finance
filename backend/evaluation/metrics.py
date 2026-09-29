@@ -30,6 +30,7 @@ class CaseResult:
     top_keys: list[str] = field(default_factory=list)
     answer: dict[str, Any] | None = None
     error: str | None = None
+    vector_unavailable: bool = False  # the query was not embedded: keyword search only
 
     @property
     def sufficiency_correct(self) -> bool:
@@ -48,6 +49,7 @@ def aggregate(results: list[CaseResult]) -> dict[str, Any]:
     summary: dict[str, Any] = {
         "cases": len(results),
         "errors": sum(1 for r in results if r.error),
+        "vector_unavailable": sum(1 for r in results if r.vector_unavailable),
         "hit_at_k": _avg([1.0 if r.hit_at_k else 0.0 for r in with_keys]),
         "recall_at_k": _avg([r.recall_at_k for r in with_keys if r.recall_at_k is not None]),
         "mrr": _avg([r.reciprocal_rank or 0.0 for r in with_keys]),
@@ -68,6 +70,7 @@ def aggregate(results: list[CaseResult]) -> dict[str, Any]:
                 "citation_validity": _avg([a["citation_validity"] for a in answers if a.get("citation_validity") is not None]),
                 "citation_correctness": _avg([a["citation_correctness"] for a in answers if a.get("citation_correctness") is not None]),
                 "unverified_reference_rate": _avg([1.0 if a.get("unverified_references") else 0.0 for a in answers]),
+                "grounded_refusal_rate": _avg([1.0 if a.get("refused") else 0.0 for a in answers if a.get("generated")]),
                 "must_mention_coverage": _avg([a["must_mention_coverage"] for a in answers if a.get("must_mention_coverage") is not None]),
                 "faithfulness": _avg([a["faithfulness"] for a in answers if a.get("faithfulness") is not None]),
                 "relevance": _avg([a["relevance"] for a in answers if a.get("relevance") is not None]),

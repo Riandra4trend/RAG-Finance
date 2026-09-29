@@ -1,9 +1,12 @@
 import uuid
 from datetime import date
 
+import pytest
+
 from backend.retrieval import context as ctx
 from backend.retrieval import ranking
-from backend.retrieval.query_understanding import analyze_query
+from backend.retrieval.query_understanding import analyze_query, keyword_concepts
+from backend.retrieval.types import Candidate
 from backend.tests.conftest import make_settings
 from backend.tests.helpers import make_candidate
 
@@ -174,3 +177,92 @@ def test_light_stem_matches_affixed_forms() -> None:
     assert ctx.light_stem("dilaporkan") == ctx.light_stem("laporkan")
     candidate = make_candidate(heading="", text="kewajiban bank untuk dilaporkan")
     assert ctx.keyword_coverage(candidate, ["wajib", "laporkan", "2026"]) == 1.0  # digits ignored
+
+
+# -- tax gate calibration ------------------------------------------------------------------
+
+SALARY_QUESTION = "misal gaji saya 200 juta per bulan, kira-kira pajak yang dibayarkan berapa?"
+
+
+def currency_law_chunk() -> Candidate:
+    """Unrelated currency-law text (UU 7/2011 Pasal 33-style) that only shares generic words
+    with the salary question; it passed the old gate at similarity 0.62."""
+    return make_candidate(
+        domain="tax", heading="7 TAHUN 2011 › Pasal 33", vector_similarity=0.6206, regulation_key="UU:7:2011",
+        text="(1) Setiap orang yang tidak menggunakan Rupiah dalam setiap transaksi yang mempunyai tujuan "
+        "pembayaran sebagaimana dimaksud dalam Pasal 21 ayat (1) dipidana dengan pidana kurungan paling lama "
+        "1 (satu) tahun dan pidana denda paling banyak Rp200.000.000,00 (dua ratus juta rupiah). (2) Pembayaran "
+        "pajak dan kewajiban lainnya per bulan kepada negara dilakukan dalam Rupiah.",
+    )
+
+
+def salary_provision_chunk() -> Candidate:
+    """PP 58/2023 Pasal 2-style provision on withholding PPh 21 from employment income."""
+    return make_candidate(
+        domain="tax", heading="PP 58 Tahun 2023 › Pasal 2", vector_similarity=0.66, regulation_key="PP:58:2023",
+        text="(1) Atas penghasilan sehubungan dengan pekerjaan, jasa, atau kegiatan yang diterima atau diperoleh "
+        "Wajib Pajak orang pribadi dalam negeri dilakukan pemotongan Pajak Penghasilan Pasal 21. (2) Besarnya "
+        "Pajak Penghasilan Pasal 21 untuk setiap Masa Pajak dihitung dengan tarif efektif bulanan.",
+    )
+
+
+def test_concept_coverage_matches_whole_words_only() -> None:
+    unrelated = make_candidate(heading="3 TAHUN 2009 › Pasal 7",
+                               text="Hakim agung ditetapkan oleh Presiden dan berlaku efektif sejak pelantikan.")
+    for question, domain in (("apa kewajiban bank terkait TI", "finance"), ("aturan saham di pasar modal", "tax")):
+        analysis = analyze(question, domain)
+        concepts = keyword_concepts(analysis, analysis.original)
+        assert ctx.concept_coverage(unrelated, concepts) == 0.0  # no "ti" in "ditetapkan", "efek" in "efektif"
+        assert ctx.is_sufficient([unrelated], analysis, settings=SETTINGS) is False
+    assert ctx.keyword_coverage(unrelated, ["ti", "efek"]) == 0.0
+    it_chunk = make_candidate(heading="", text="Penyelenggaraan TI oleh bank.")
+    assert ctx.concept_coverage(it_chunk, keyword_concepts(analyze("apa kewajiban bank terkait TI"))) == 1.0
+
+
+def test_unrelated_chunk_sharing_generic_words_is_not_sufficient() -> None:
+    analysis = analyze(SALARY_QUESTION, "tax")
+    for settings in (SETTINGS, make_settings(retrieval_min_similarity=0.60)):
+        junk = currency_law_chunk()
+        assert ctx.is_sufficient([junk], analysis, settings=settings) is False
+        assert junk.features["topic_coverage"] == 0.0
+        provision = salary_provision_chunk()
+        assert ctx.is_sufficient([junk, provision], analysis, settings=settings) is True
+        assert provision.features["topic_coverage"] == 1.0
+
+
+def test_topic_gate_needs_similarity_or_high_coverage() -> None:
+    analysis = analyze(SALARY_QUESTION, "tax")
+    calibrated = make_settings(retrieval_min_similarity=0.60)
+    # half of the topics but little else, below the similarity floor
+    partial = make_candidate(domain="tax", heading="", vector_similarity=0.55,
+                             text="Penghasilan sehubungan dengan pekerjaan dikenai pajak.")
+    assert ctx.is_sufficient([partial], analysis, settings=calibrated) is False
+    partial.vector_similarity = 0.61
+    assert ctx.is_sufficient([partial], analysis, settings=calibrated) is True
+
+
+def test_question_without_distinctive_concepts_uses_the_similarity_floor() -> None:
+    analysis = analyze("apa itu pajak?", "tax")
+    calibrated = make_settings(retrieval_min_similarity=0.60)
+    near = make_candidate(domain="tax", heading="", text="Pajak adalah kontribusi wajib kepada negara.",
+                          vector_similarity=0.64)
+    far = make_candidate(domain="tax", heading="", text="Pajak adalah kontribusi wajib kepada negara.",
+                         vector_similarity=0.57)
+    assert ctx.is_sufficient([near], analysis, settings=calibrated) is True
+    assert ctx.is_sufficient([far], analysis, settings=calibrated) is False
+    assert ctx.is_sufficient([], analysis, settings=calibrated) is False
+
+
+def test_uncategorised_tax_documents_are_down_ranked() -> None:
+    analysis = analyze("kalau gaji saya 200 juta per bulan kena pph berapa", "tax")
+    tagged = make_candidate(domain="tax", relevance=0.5, tags={"jenis_pajak": ["KUP", "Lainnya", "PPN", "PPh"]})
+    other = make_candidate(domain="tax", relevance=0.5, tags={"jenis_pajak": ["Lainnya"]})
+    uncategorised = make_candidate(domain="tax", relevance=0.5, tags={"kategori_pajak": [], "jenis_pajak": []})
+    not_enriched = make_candidate(domain="tax", relevance=0.5, tags={})
+    finance = make_candidate(domain="finance", relevance=0.5, tags={})
+    ranking.score_candidates([tagged, other, uncategorised, not_enriched, finance], analysis, settings=SETTINGS)
+    assert other.features["off_topic"] == uncategorised.features["off_topic"] == 1.0
+    assert tagged.features["off_topic"] == not_enriched.features["off_topic"] == finance.features["off_topic"] == 0.0
+    assert tagged.score > not_enriched.score > other.score
+    assert not_enriched.score - other.score == pytest.approx(SETTINGS.ranking_weight_off_topic)
+    assert other.score == pytest.approx(uncategorised.score)

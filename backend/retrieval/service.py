@@ -3,6 +3,8 @@
     query analysis → embed query → vector search ┐
                                   keyword search ├→ merge → fuse (RRF) → feature scoring
                identifier / article lookup ─────┘        → rerank → select evidence
+                                                          → sufficiency gate
+                                                          → latest amended wording of articles
                                                           → succession links → trace
 """
 
@@ -12,9 +14,13 @@ import uuid
 from dataclasses import replace
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from backend.config.settings import Settings
 from backend.db.session import Database
-from backend.embeddings.base import Embedder
+from backend.embeddings.base import Embedder, EmbeddingError
+from backend.ingestion.legal_metadata import find_regulation_refs
+from backend.retrieval import amendments as amend
 from backend.retrieval import context as ctx
 from backend.retrieval import ranking, search
 from backend.retrieval.query_understanding import QueryAnalysis, keyword_concepts
@@ -51,15 +57,23 @@ class RetrievalService:
         started = time.perf_counter()
 
         mark = time.perf_counter()
-        query_vector = format_vector(await self.embedder.embed_query(analysis.retrieval_query))
+        query_vector: str | None
+        try:
+            query_vector = format_vector(await self.embedder.embed_query(analysis.retrieval_query))
+        except EmbeddingError as exc:
+            # Quota exhausted or provider down: answer from keyword, identifier and article
+            # search instead of failing the question.
+            logger.warning("query_embedding_unavailable", extra={"error": exc.message})
+            query_vector = None
+            timings["vector_unavailable"] = 1.0
         timings["embed_query_ms"] = _ms(mark)
 
-        concepts = keyword_concepts(analysis)
+        concepts = keyword_concepts(analysis, implied=True)
         pool: dict[uuid.UUID, Candidate] = {}
         other_domain_matches: list[dict[str, str]] = []
         mark = time.perf_counter()
         async with self.database.session() as session:
-            vector_hits = await search.vector_search(
+            vector_hits = [] if query_vector is None else await search.vector_search(
                 session, spec=self.spec, query_vector=query_vector, filters=filters,
                 limit=self.settings.retrieval_vector_candidates,
             )
@@ -99,7 +113,7 @@ class RetrievalService:
                 ):
                     existing = pool.setdefault(candidate.chunk_id, candidate)
                     existing.article_match = True
-                scoped_vector = await search.vector_search(
+                scoped_vector = [] if query_vector is None else await search.vector_search(
                     session, spec=self.spec, query_vector=query_vector, filters=scoped, limit=12
                 )
                 for rank, (candidate, similarity) in enumerate(scoped_vector, start=1):
@@ -150,7 +164,35 @@ class RetrievalService:
         if analysis.regulation_refs and not identifier_doc_ids:
             missing_regulations = [ref.label for ref in analysis.regulation_refs]
             sufficient = False
+        amendments: list[amend.Amendment] = []
+        skipped_amendments: list[dict[str, Any]] = []
+        displaced: list[Candidate] = []
+        if sufficient and selection.selected and self.settings.context_max_amendment_chunks > 0:
+            # The gate judged the retrieved evidence; the current wording of the amended
+            # articles in it joins afterwards (one indexed query).
+            mark = time.perf_counter()
+            targets = amend.collect_targets(selection.selected)
+            lineage: list[search.LineageChunk] = []
+            if targets:
+                try:
+                    async with self.database.session() as session:
+                        lineage = await search.amendment_lineage_chunks(
+                            session, targets=amend.lookup_keys(targets), filters=filters
+                        )
+                except SQLAlchemyError as exc:  # an enhancement: answer from the evidence as selected
+                    logger.warning("amendment_lookup_failed", extra={"error": str(exc)[:300]})
+            if lineage:
+                amendments = amend.plan_amendments(
+                    targets, lineage, selection.selected,
+                    max_chunks=self.settings.context_max_amendment_chunks,
+                    reference_year=_as_of_year(analysis),
+                    asked=_named_regulations(analysis),
+                    skipped=skipped_amendments,
+                )
+                displaced = amend.apply_amendments(selection, amendments, settings=self.settings)
+            timings["amendments_ms"] = _ms(mark)
         evidence = ctx.number_evidence(selection.selected) if sufficient else []
+        amend.annotate_evidence(evidence, amendments)
 
         if evidence:
             async with self.database.session() as session:
@@ -180,6 +222,9 @@ class RetrievalService:
             "rerank": rerank_info,
             "removed": selection.removed[:40],
             "selected": [_brief(candidate, full=True) for candidate in selection.selected],
+            "amendments": amend.trace_entries(amendments),
+            "amendments_displaced": [_brief(candidate) for candidate in displaced],
+            "amendments_skipped": skipped_amendments,
             "other_domain_matches": other_domain_matches,
             "missing_regulations": missing_regulations,
             "is_sufficient": sufficient,
@@ -192,6 +237,22 @@ class RetrievalService:
             trace=trace,
             near_misses=[] if sufficient else candidates[:3],
         )
+
+
+def _as_of_year(analysis: QueryAnalysis) -> int | None:
+    """The year a historical question asks about (amendments after it do not apply). The
+    year of a cited regulation ("Pasal 17 UU 36 Tahun 2008") is not such a year."""
+    if analysis.temporal_mode != "historical" or analysis.reference_year is None:
+        return None
+    if analysis.reference_year in {ref.year for ref in analysis.regulation_refs}:
+        return None
+    return analysis.reference_year
+
+
+def _named_regulations(analysis: QueryAnalysis) -> frozenset[str]:
+    """Regulations the question names by number ("Pasal 17 UU 36 Tahun 2008"): their older
+    wording is what the user asks about. A name ("UU PPh") means the law as amended."""
+    return frozenset(ref.key for ref in find_regulation_refs(analysis.original, include_aliases=False))
 
 
 def _strip_references(analysis: QueryAnalysis) -> str:

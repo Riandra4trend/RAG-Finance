@@ -1,8 +1,10 @@
 """Hybrid search primitives on PostgreSQL: vector (pgvector HNSW), keyword (FTS) and
 identifier (regulation number / article) lookups, all with metadata filters."""
 
+import logging
 import re
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import text
@@ -21,6 +23,7 @@ _CANDIDATE_COLUMNS = """
     d.document_url, d.domain, d.tags, s.key AS source_key, s.name AS source_name,
     s.source_type, s.authority_score AS authority
 """
+logger = logging.getLogger(__name__)
 _SAFE_TERM = re.compile(r"^[a-z0-9]+$")
 
 
@@ -242,6 +245,168 @@ async def article_chunks(
         params,
     )
     return [_to_candidate(row) for row in rows]
+
+
+@dataclass
+class LineageChunk:
+    """A body chunk of an article in a target regulation's amendment lineage."""
+
+    candidate: Candidate
+    target_key: str  # the regulation whose article was asked for
+    role: str  # "original" (the target's own wording) or "amending" (a linked regulation)
+    # amending: the strongest link to the target's family (amends > partially_revokes > revokes);
+    # a chunker host label "(mengubah X)" naming a family member counts as "amends"
+    relation: str | None
+    family: tuple[str, ...]  # the target and the regulations it amends (UU 36/2008 → UU 7/1983)
+
+
+LINEAGE_ROWS_PER_TARGET = 150
+
+
+async def amendment_lineage_chunks(
+    session: AsyncSession,
+    *,
+    targets: list[tuple[str, str, int, str]],
+    filters: RetrievalFilters,
+    per_target: int = LINEAGE_ROWS_PER_TARGET,
+) -> list[LineageChunk]:
+    """Body chunks of the given articles in each target regulation and in the regulations
+    that amend or revoke it (or a regulation it amends itself), in one indexed query.
+
+    ``targets`` are ``(regulation key, article, year, host law key or "")`` in rank order;
+    the host law (the chunker's "(mengubah X)" label on the evidence chunk) joins the
+    target's family. Amending regulations older than the target's year are skipped.
+    Links count from either side's relations ("A amends R" / "A revokes R" on A,
+    "R amended_by A" / "R revoked_by A" on R) and from the host labels of the article's
+    chunks ("Pasal 113 (mengubah UU 6 Tahun 1983) › Pasal 11"), which also find amending
+    laws that no relation row links. Each chunk comes once per target (with its strongest
+    link); at most ``per_target`` rows per target: the target's own wording first, then
+    the latest amending regulations.
+    """
+    if not targets:
+        return []
+    params: dict[str, Any] = {
+        "keys": [key for key, _, _, _ in targets],
+        "articles": [article for _, article, _, _ in targets],
+        "years": [year for _, _, year, _ in targets],
+        "hosts": [host or "" for _, _, _, host in targets],
+        "per_target": per_target,
+    }
+    where = _filter_sql(filters, params)
+    rows = await session.execute(
+        text(
+            f"""
+            WITH input AS (
+                SELECT *
+                FROM unnest(CAST(:keys AS text[]), CAST(:articles AS text[]), CAST(:years AS int[]),
+                            CAST(:hosts AS text[])) WITH ORDINALITY AS i(regulation_key, article, year, host, ord)
+            ),
+            target AS (
+                SELECT regulation_key, article, min(year) AS year, min(ord) AS ord
+                FROM input GROUP BY regulation_key, article
+            ),
+            family AS (
+                SELECT regulation_key AS target_key, regulation_key AS member_key FROM input
+                UNION
+                SELECT regulation_key, host FROM input WHERE host <> ''
+                UNION
+                SELECT i.regulation_key, r.target_regulation_key
+                FROM (SELECT DISTINCT regulation_key FROM input) i
+                JOIN documents d ON d.regulation_key = i.regulation_key
+                JOIN document_relations r ON r.document_id = d.id
+                WHERE r.relation_type = 'amends' AND r.target_regulation_key IS NOT NULL
+            ),
+            labelled AS (
+                SELECT DISTINCT c.article, a.regulation_key, substring(c.hierarchy FROM '[(]mengubah ([^)]+)[)]') AS law
+                FROM document_chunks c
+                JOIN documents a ON a.id = c.document_id
+                WHERE c.article IN (SELECT article FROM target) AND c.hierarchy LIKE '%(mengubah %'
+                  AND a.regulation_key IS NOT NULL
+            ),
+            links AS (
+                SELECT f.target_key, a.regulation_key, r.relation_type AS relation
+                FROM family f
+                JOIN document_relations r ON r.target_regulation_key = f.member_key
+                JOIN documents a ON a.id = r.document_id
+                WHERE r.relation_type IN ('amends', 'revokes', 'partially_revokes') AND a.regulation_key IS NOT NULL
+                UNION
+                SELECT f.target_key, r.target_regulation_key,
+                       CASE r.relation_type WHEN 'amended_by' THEN 'amends' ELSE 'revokes' END
+                FROM family f
+                JOIN documents m ON m.regulation_key = f.member_key
+                JOIN document_relations r ON r.document_id = m.id
+                WHERE r.relation_type IN ('amended_by', 'revoked_by') AND r.target_regulation_key IS NOT NULL
+                UNION
+                SELECT f.target_key, l.regulation_key, 'amends'
+                FROM family f
+                JOIN target t ON t.regulation_key = f.target_key
+                JOIN labelled l ON l.article = t.article
+                 AND l.law = split_part(f.member_key, ':', 1) || ' ' || split_part(f.member_key, ':', 2) || ' Tahun '
+                             || split_part(f.member_key, ':', 3)
+            ),
+            lineage AS (
+                SELECT DISTINCT regulation_key AS target_key, regulation_key, 'original' AS role, NULL AS relation
+                FROM target
+                UNION ALL
+                SELECT target_key, regulation_key, 'amending',
+                       (array_agg(relation ORDER BY CASE relation WHEN 'amends' THEN 0
+                                                    WHEN 'partially_revokes' THEN 1 ELSE 2 END))[1]
+                FROM links
+                WHERE regulation_key <> target_key
+                GROUP BY target_key, regulation_key
+            ),
+            members AS (
+                SELECT target_key, array_agg(DISTINCT member_key) AS family FROM family GROUP BY target_key
+            ),
+            ranked AS (
+                SELECT {_CANDIDATE_COLUMNS}, l.target_key, l.role, l.relation, mb.family, t.ord AS target_ord,
+                       row_number() OVER (
+                           PARTITION BY l.target_key, t.article
+                           ORDER BY l.role = 'original' DESC,
+                                    COALESCE(d.enactment_date, d.promulgation_date, make_date(d.year, 1, 1))
+                                        DESC NULLS LAST,
+                                    d.id, dc.chunk_index
+                       ) AS target_row
+                FROM lineage l
+                JOIN target t ON t.regulation_key = l.target_key
+                JOIN members mb ON mb.target_key = l.target_key
+                JOIN documents d ON d.regulation_key = l.regulation_key
+                JOIN sources s ON s.id = d.source_id
+                JOIN document_chunks dc ON dc.document_id = d.id AND dc.article = t.article
+                WHERE dc.chunk_type = 'body'
+                  AND (l.role = 'original' OR d.year IS NULL OR t.year IS NULL OR d.year >= t.year)
+                  AND {where}
+            )
+            SELECT * FROM ranked WHERE target_row <= :per_target
+            ORDER BY target_ord, target_row
+            """
+        ),
+        params,
+    )
+    result: list[LineageChunk] = []
+    counts: dict[tuple[str, str], int] = {}
+    for row in rows:
+        data = dict(row._mapping)
+        extra = {
+            name: data.pop(name) for name in ("target_key", "role", "relation", "family", "target_ord", "target_row")
+        }
+        data["tags"] = data.get("tags") or {}
+        candidate = Candidate(**data)
+        counted = (extra["target_key"], candidate.article or "")
+        counts[counted] = counts.get(counted, 0) + 1
+        result.append(
+            LineageChunk(
+                candidate=candidate,
+                target_key=extra["target_key"],
+                role=extra["role"],
+                relation=extra["relation"],
+                family=tuple(extra["family"] or ()),
+            )
+        )
+    capped = [f"{key} {article}" for (key, article), count in counts.items() if count >= per_target]
+    if capped:  # the oldest amending regulations' rows were left out
+        logger.warning("amendment_lineage_capped", extra={"targets": capped, "per_target": per_target})
+    return result
 
 
 async def relations_for_documents(
