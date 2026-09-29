@@ -230,13 +230,16 @@ _BAPEPAM_REF = re.compile(
     re.IGNORECASE,
 )
 _DJP_REF = re.compile(
-    r"\b(?P<kind>PER|SE|KEP|INS)\s*-\s*(?P<num>\d+)\s*/\s*PJ(?:\.\d+)?\s*/\s*(?P<year>\d{4})\b",
+    r"\b(?P<kind>PER|SE|KEP|INS)\s*-\s*(?P<num>\d+)\s*/\s*PJ(?:\.\d+)?(?:\s*/\s*PJ\.\d+)?\s*/\s*(?P<year>\d{4})\b",
     re.IGNORECASE,
 )
+# A letter or decimal suffix is part of the number: 10A/KMK.06/1978 and 206.1/PMK.01/2014 are
+# regulations of their own, not KMK 10/1978 or PMK 1/2014.
 _BARE_OJK_REF = re.compile(
-    r"\b(?P<num>\d+)/(?P<type>POJK|SEOJK|PADK|PMK|KMK)\.\d+/(?P<year>\d{4})\b",
+    r"(?<!\d\.)\b(?P<num>\d+(?:[A-Z]|\.\d+)?)/(?P<type>POJK|SEOJK|PADK|PMK|KMK)\.\d+/(?P<year>\d{4})\b",
     re.IGNORECASE,
 )
+_ERRATUM = re.compile(r"\s*ralat", re.IGNORECASE)
 _BARE_BI_REF = re.compile(
     r"\b(?P<num>\d+/\d+)/(?P<type>PBI|PADG|PDG)/(?P<year>\d{4})\b",
     re.IGNORECASE,
@@ -383,10 +386,16 @@ def tidy_number_text(value: str) -> str:
     return value
 
 
+def is_erratum_number(number_text: str | None) -> bool:
+    """An erratum's number ("Ralat233/KMK.05/1980") names the regulation it corrects, whose
+    identity the erratum must not take."""
+    return bool(number_text and _ERRATUM.match(number_text))
+
+
 def parse_identity(number_text: str | None, type_hint: str | None = None) -> RegulationRef | None:
     """Parse a source-provided regulation number, e.g. ``"PADG Nomor 28 Tahun 2026"`` or
     ``"11 Tahun 2026"`` with ``type_hint="Peraturan OJK"``."""
-    if not number_text:
+    if not number_text or is_erratum_number(number_text):
         return None
     text = tidy_number_text(number_text)
     refs = find_regulation_refs(text, include_aliases=False)

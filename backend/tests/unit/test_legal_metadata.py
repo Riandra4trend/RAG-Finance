@@ -38,7 +38,12 @@ def keys(text: str, **kwargs) -> list[str]:  # noqa: ANN003
         ("PER-11/PJ/2025", "PER-DJP:11:2025", "PER-11/PJ/2025"),
         ("Peraturan PER - 11 / PJ / 2025", "PER-DJP:11:2025", "PER-11/PJ/2025"),
         ("SE-12/PJ/2024", "SE-DJP:12:2024", "SE-12/PJ/2024"),
+        ("KEP-26/PJ/PJ.06/2023", "KEP-DJP:26:2023", "KEP-26/PJ/2023"),  # a DJP directorate number
         ("POJK Nomor 11/POJK.03/2016", "POJK:11:2016", "POJK 11 Tahun 2016"),
+        ("No.11/POJK.03/2016", "POJK:11:2016", "POJK 11 Tahun 2016"),
+        # letter and decimal suffixes are part of the number (not KMK 10/1978, PMK 1/2014)
+        ("10A/KMK.06/1978", "KMK:10A:1978", "KMK 10A Tahun 1978"),
+        ("206.1/PMK.01/2014", "PMK:206.1:2014", "PMK 206.1 Tahun 2014"),
         ("POJK 11 Tahun 2025", "POJK:11:2025", "POJK 11 Tahun 2025"),
         ("PBI 22/23/PBI/2020", "PBI:22/23:2020", "PBI 22/23/2020"),
         ("PADG Nomor 28 Tahun 2026", "PADG:28:2026", "PADG 28 Tahun 2026"),

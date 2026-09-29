@@ -110,7 +110,7 @@ class LlmSummarizer:
         if not groups:
             return fallback
         per_group = max(300, budget // max(1, len(groups)))
-        model = self.settings.summarizer_model or self.settings.openrouter_model
+        model = self.settings.summarizer_model or self.settings.llm_default_model
         try:
             section_summaries: list[str] = []
             if estimate_tokens(" ".join(" ".join(texts) for texts in groups.values())) <= budget:
