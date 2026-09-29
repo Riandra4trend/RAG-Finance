@@ -9,7 +9,7 @@ from backend.core.container import Container
 from backend.core.errors import NotFoundError
 from backend.db.models import RetrievalLog
 from backend.rag.citations import citation_payload
-from backend.rag.prompts import build_answer_messages
+from backend.rag.prompts import build_answer_messages, build_general_messages
 from backend.retrieval.query_understanding import analyze_query
 from backend.retrieval.types import RetrievalFilters
 from backend.schemas.api import AdminStats, DebugRetrieveRequest, DebugRetrieveResponse, LogDetail, LogPage, LogSummary
@@ -90,11 +90,22 @@ async def debug_retrieve(
         analysis, filters=RetrievalFilters(domain=body.domain, sources=body.sources), use_reranker=body.use_reranker
     )
     prompt = None
-    if body.include_prompt and result.evidence:
-        messages = build_answer_messages(
-            question=body.query, analysis=analysis, evidence=result.evidence, history=[], summary=None, today=date.today()
-        )
-        prompt = "\n\n".join(f"[{message.role}]\n{message.content}" for message in messages)
+    if body.include_prompt:
+        # The prompt the chat would use: grounded, or the general-knowledge one without evidence.
+        fallback = container.settings.general_knowledge_fallback and container.llm.is_configured
+        today = date.today()
+        messages = None
+        if result.evidence:
+            messages = build_answer_messages(
+                question=body.query, analysis=analysis, evidence=result.evidence, history=[], summary=None,
+                today=today, general_fallback=fallback,
+            )
+        elif fallback:
+            messages = build_general_messages(
+                question=body.query, analysis=analysis, history=[], summary=None, today=today
+            )
+        if messages:
+            prompt = "\n\n".join(f"[{message.role}]\n{message.content}" for message in messages)
     return DebugRetrieveResponse(
         trace=result.trace,
         evidence=[citation_payload(item, cited=False) for item in result.evidence],

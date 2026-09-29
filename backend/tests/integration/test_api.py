@@ -116,6 +116,7 @@ async def test_config_and_health(api: Api) -> None:
         assert [d["key"] for d in data["domains"]] == ["finance", "tax"]
         assert data["models"] == ["test/model-a", "test/model-b"] and data["default_model"] == "test/model-a"
         assert data["llm_configured"] is True and data["embedding_model"] == "hashing:feature-hashing-v1:256"
+        assert data["general_knowledge_fallback"] is False
         assert data["reranker"] and data["ocr_available"] is False
         assert "txt" in data["allowed_upload_extensions"]
 
@@ -254,6 +255,12 @@ async def test_resources_pagination_filters_and_detail(admin: httpx.AsyncClient,
 
     stored = await admin.get(f"/api/resources/{corpus['tax']}/file")
     assert stored.status_code == 200 and b"PAJAK PERTAMBAHAN NILAI" in stored.content
+    assert stored.headers["content-type"].startswith("text/plain")
+    assert stored.headers["content-disposition"].startswith("inline")
+    # Stored third-party HTML never renders on the API origin (it could script the session).
+    html = await admin.get(f"/api/resources/{corpus['ojk']}/file")
+    assert html.status_code == 200 and html.headers["content-disposition"].startswith("attachment")
+    assert html.headers["content-security-policy"].startswith("sandbox")
     sources = (await admin.get("/api/sources")).json()
     assert {s["key"]: s["indexed_count"] for s in sources}["djp_peraturan"] == 1
 
@@ -323,6 +330,7 @@ async def test_chat_stream_chat_and_feedback(api: Api, admin: httpx.AsyncClient,
     assert answer.status_code == 200, answer.text
     data = answer.json()
     assert data["is_sufficient"] is True and data["citations"] and "[1]" in data["answer"]
+    assert data["answer_mode"] == "grounded"
     await drain_background(api.container.rag)
 
     message_id = data["message_id"]
@@ -394,11 +402,18 @@ async def test_upload_validation_and_job_creation(api: Api, admin: httpx.AsyncCl
     detail = (await admin.get(f"/api/resources/{body['document_id']}")).json()
     assert detail["source"] == "upload_tax" and detail["domain"] == "tax"
     assert detail["regulation_key"] == "PMK:77:2026" and detail["document_type"] == "PMK"
-    assert detail["status"] == "active" and ADMIN_EMAIL in detail["status_basis"]
+    assert detail["status"] == "active" and detail["status_basis"] == "Ditetapkan oleh pengunggah (administrator)"
+    assert detail["tags"]["uploaded_by"] == ADMIN_EMAIL
     assert detail["crawl_status"] == "pending"
     upload_meta = detail["source_metadata"]["upload"]
     assert upload_meta["kind"] == "txt" and "/" not in upload_meta["filename"]
     assert detail["source_metadata"]["authority"] == 0.85
+    # Other users see neither the uploader's email nor the raw metadata (storage paths).
+    seen = (await analyst.get(f"/api/resources/{body['document_id']}")).json()
+    assert seen["source_metadata"] == {} and "uploaded_by" not in seen["tags"]
+    assert seen["tags"]["official_copy"] is True
+    listed = (await analyst.get("/api/resources", params={"source": "upload_tax"})).json()
+    assert ADMIN_EMAIL not in str(listed)
 
     duplicate = await admin.post("/api/documents/upload", data=form(),
                                  files={"file": ("copy.txt", samples.PMK_TEXT.encode(), "text/plain")})
@@ -420,7 +435,7 @@ async def _upload_and_run_job(api: Api, admin: httpx.AsyncClient) -> tuple[dict,
 
 
 async def test_upload_job_processes_the_stored_file(api: Api, admin: httpx.AsyncClient) -> None:
-    api.container.settings.ingestion_concurrency = 1  # see the xfail below for concurrency > 1
+    api.container.settings.ingestion_concurrency = 1  # concurrency > 1: see the test below
     body, job = await _upload_and_run_job(api, admin)
     assert job["status"] == "completed", job
     assert job["progress"]["new_versions"] == 1 and job["progress"]["chunks_created"] > 0
@@ -429,15 +444,9 @@ async def test_upload_job_processes_the_stored_file(api: Api, admin: httpx.Async
     assert processed["effective_date"] == "2026-01-06" and processed["regulation_key"] == "PMK:77:2026"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG ingestion/service.py:525-546 - worker loop checks queue.empty(), then awaits "
-    "tracker.cancelled() (DB round-trip), then calls queue.get_nowait(); with INGESTION_CONCURRENCY>1 "
-    "(default 3) and fewer queued documents than workers, the other workers raise asyncio.QueueEmpty, "
-    "gather() propagates it and the job ends 'failed' (upload jobs always, crawl/retry jobs at the "
-    "queue tail) while the surviving worker keeps processing unobserved.",
-)
 async def test_upload_job_with_default_concurrency_completes(api: Api, admin: httpx.AsyncClient) -> None:
+    # Regression: with more workers than queued documents, a worker that found the queue
+    # non-empty before its awaits must not raise asyncio.QueueEmpty (the job ended 'failed').
     assert api.container.settings.ingestion_concurrency == 3
     body, job = await _upload_and_run_job(api, admin)
     assert job["status"] == "completed", job

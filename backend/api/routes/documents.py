@@ -20,6 +20,7 @@ from backend.sources.upload import OFFICIAL_UPLOAD_AUTHORITY
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")
+UPLOADER_STATUS_BASIS = "Ditetapkan oleh pengunggah (administrator)"
 
 
 @router.post("/upload", response_model=UploadResponse, status_code=202)
@@ -72,7 +73,8 @@ async def upload_document(
         document.issuer = issuer
         document.url = official_url
         document.status = status
-        document.status_basis = f"Ditetapkan oleh pengunggah ({user.email})" if status != st.UNKNOWN else None
+        # Shown to every user (and in citations): who uploaded stays in the admin-only tag below.
+        document.status_basis = UPLOADER_STATUS_BASIS if status != st.UNKNOWN else None
         document.effective_date = effective_date
         document.regulation_key = identity.key if identity else None
         document.crawl_status = "pending"

@@ -13,6 +13,8 @@ from backend.schemas.api import ChunkOut, ChunkPage, ResourceDetail, ResourceFac
 from backend.services import resources as service
 
 router = APIRouter(tags=["resources"])
+# Stored copies a browser may open inline (see resource_file).
+_INLINE_MEDIA_TYPES = frozenset({"application/pdf", "text/plain"})
 
 
 def _filters(
@@ -37,11 +39,13 @@ async def list_resources(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=100),
     sort: str = Query(default="newest"),
-    _user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(get_current_user),
     container: Container = Depends(get_container),
 ) -> ResourcePage:
     async with container.database.session() as session:
-        items, total = await service.list_resources(session, filters, page=page, page_size=page_size, sort=sort)
+        items, total = await service.list_resources(
+            session, filters, page=page, page_size=page_size, sort=sort, admin=user.is_admin
+        )
     return ResourcePage(items=items, total=total, page=page, page_size=page_size)
 
 
@@ -58,11 +62,11 @@ async def resource_facets(
 @router.get("/resources/{document_id}", response_model=ResourceDetail)
 async def resource_detail(
     document_id: uuid.UUID,
-    _user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(get_current_user),
     container: Container = Depends(get_container),
 ) -> ResourceDetail:
     async with container.database.session() as session:
-        return ResourceDetail(**await service.resource_detail(session, document_id))
+        return ResourceDetail(**await service.resource_detail(session, document_id, admin=user.is_admin))
 
 
 @router.get("/resources/{document_id}/chunks", response_model=ChunkPage)
@@ -97,7 +101,15 @@ async def resource_file(
     path = container.storage.resolve(entry["path"])
     media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     filename = entry.get("filename") or path.name
-    return FileResponse(path, media_type=media_type, filename=filename, content_disposition_type="inline")
+    # Stored HTML is third-party markup (official pages, uploads): opened inline it would run its
+    # scripts on this origin with the session cookie. Only PDF and plain text open in the browser.
+    inline = media_type in _INLINE_MEDIA_TYPES
+    response = FileResponse(
+        path, media_type=media_type, filename=filename, content_disposition_type="inline" if inline else "attachment"
+    )
+    if media_type != "application/pdf":  # a sandboxed document cannot use the browser's PDF viewer
+        response.headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
+    return response
 
 
 @router.get("/sources", response_model=list[SourceOut])

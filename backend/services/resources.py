@@ -69,7 +69,12 @@ def _apply_filters(statement: Select, filters: ResourceFilters) -> Select:
     return statement
 
 
-def resource_dict(document: Document, source: Source) -> dict[str, Any]:
+# Admin-only tags: the uploading administrator's email.
+ADMIN_ONLY_TAGS = frozenset({"uploaded_by"})
+
+
+def resource_dict(document: Document, source: Source, *, admin: bool = True) -> dict[str, Any]:
+    tags = document.tags or {}
     return {
         "id": document.id,
         "source": source.key,
@@ -98,7 +103,7 @@ def resource_dict(document: Document, source: Source) -> dict[str, Any]:
         "processing_error": document.processing_error,
         "chunk_count": document.chunk_count,
         "version_count": document.version_count,
-        "tags": document.tags or {},
+        "tags": tags if admin else {key: value for key, value in tags.items() if key not in ADMIN_ONLY_TAGS},
         "last_crawled_at": document.last_crawled_at,
         "last_processed_at": document.last_processed_at,
         "updated_at": document.updated_at,
@@ -106,7 +111,7 @@ def resource_dict(document: Document, source: Source) -> dict[str, Any]:
 
 
 async def list_resources(
-    session: AsyncSession, filters: ResourceFilters, *, page: int, page_size: int, sort: str
+    session: AsyncSession, filters: ResourceFilters, *, page: int, page_size: int, sort: str, admin: bool = True
 ) -> tuple[list[dict[str, Any]], int]:
     base = select(Document, Source).join(Source, Source.id == Document.source_id)
     base = _apply_filters(base, filters)
@@ -114,7 +119,7 @@ async def list_resources(
     rows = await session.execute(
         base.order_by(SORTS.get(sort, SORTS["updated"]), Document.id).offset((page - 1) * page_size).limit(page_size)
     )
-    return [resource_dict(document, source) for document, source in rows.all()], int(total or 0)
+    return [resource_dict(document, source, admin=admin) for document, source in rows.all()], int(total or 0)
 
 
 async def facets(session: AsyncSession, filters: ResourceFilters) -> dict[str, list[dict[str, Any]]]:
@@ -140,13 +145,13 @@ async def facets(session: AsyncSession, filters: ResourceFilters) -> dict[str, l
     }
 
 
-async def resource_detail(session: AsyncSession, document_id: uuid.UUID) -> dict[str, Any]:
+async def resource_detail(session: AsyncSession, document_id: uuid.UUID, *, admin: bool = True) -> dict[str, Any]:
     document = await session.get(
         Document, document_id, options=[selectinload(Document.source), selectinload(Document.versions)]
     )
     if document is None:
         raise NotFoundError("Resource not found.")
-    data = resource_dict(document, document.source)
+    data = resource_dict(document, document.source, admin=admin)
     outgoing = (
         await session.execute(select(DocumentRelation).where(DocumentRelation.document_id == document_id))
     ).scalars().all()
@@ -200,7 +205,8 @@ async def resource_detail(session: AsyncSession, document_id: uuid.UUID) -> dict
             "summary": document.summary,
             "key_topics": document.key_topics or [],
             "important_articles": document.important_articles or [],
-            "source_metadata": document.source_metadata or {},
+            # Raw crawler/upload metadata (storage paths and hashes) is for administrators only.
+            "source_metadata": (document.source_metadata or {}) if admin else {},
             "versions": sorted(document.versions, key=lambda version: version.version_number, reverse=True),
             "relations": relations,
             "recent_errors": [

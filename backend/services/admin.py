@@ -85,8 +85,12 @@ async def admin_stats(session: AsyncSession, container: Container) -> dict[str, 
     queries_week = int(
         await session.scalar(select(func.count(RetrievalLog.id)).where(RetrievalLog.created_at >= week_ago)) or 0
     )
+    # Questions the indexed sources could not answer, including those answered from general knowledge.
     no_evidence = int(
-        await session.scalar(select(func.count(RetrievalLog.id)).where(RetrievalLog.status == "no_evidence")) or 0
+        await session.scalar(
+            select(func.count(RetrievalLog.id)).where(RetrievalLog.status.in_(("no_evidence", "general")))
+        )
+        or 0
     )
     aggregates = (
         await session.execute(
@@ -121,7 +125,7 @@ async def admin_stats(session: AsyncSession, container: Container) -> dict[str, 
         ),
         "active_job": job_dict(active) if active else None,
         "recent_jobs": [job_dict(job) for job in jobs],
-        "llm_model": container.settings.openrouter_model,
+        "llm_model": container.settings.llm_default_model,
         "llm_configured": container.llm.is_configured,
         "reranker": container.reranker.name,
         "storage_bytes": container.storage.usage_bytes(),
