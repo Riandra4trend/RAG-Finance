@@ -6,8 +6,9 @@ The model never receives the whole conversation. It gets:
 
 Old turns are summarised (LLM, or an extractive fallback) once the unsummarised part
 grows beyond ``MEMORY_SUMMARIZE_AFTER_MESSAGES``. Citation markers are stripped from
-earlier answers because their numbers referred to earlier evidence, and earlier no-answer
-turns are replaced by a neutral placeholder.
+earlier answers because their numbers referred to earlier evidence, earlier no-answer
+turns are replaced by a neutral placeholder, and the server's "Jawaban umum" notice is
+removed from earlier general and hybrid answers (a model that sees it copies it).
 """
 
 import logging
@@ -22,6 +23,8 @@ from backend.rag.prompts import CONDENSE_PROMPT, NO_EVIDENCE_ANSWER, SUMMARY_PRO
 
 logger = logging.getLogger(__name__)
 _MARKER = re.compile(r"\s?\[\d{1,3}(?:\s*[,;–-]\s*\d{1,3})*\]")
+# The notice blockquote a general answer starts with (prompts.general_answer_notice).
+_LEADING_NOTICE = re.compile(r"\A(?:[ \t]*>[^\n]*(?:\n|\Z))+\s*")
 # Replaces no-answer turns in the prompt history: repeating the refusal text primes the
 # model to refuse the next question too.
 NO_ANSWER_PLACEHOLDER = "(Pertanyaan sebelumnya belum terjawab: sumber resmi yang terindeks tidak memadai.)"
@@ -41,8 +44,11 @@ class ConversationMemory:
             if message.role == "assistant":
                 # The text prefix only identifies older messages saved without an answer_mode:
                 # a grounded answer may open with that sentence and then cite what the sources cover.
-                mode = (message.meta or {}).get("answer_mode")
+                meta = message.meta or {}
+                mode = meta.get("answer_mode")
                 no_answer = mode == "no_answer" or (mode is None and content.startswith(NO_EVIDENCE_ANSWER))
+                if mode in ("general", "hybrid"):
+                    content = _without_notice(content, meta.get("notice"), blockquote=mode == "general")
                 content = NO_ANSWER_PLACEHOLDER if no_answer else _MARKER.sub("", content)
             history.append(
                 ChatMessage(
@@ -100,6 +106,18 @@ class ConversationMemory:
                     return rewritten
             except Exception:
                 logger.warning("query_condense_failed", exc_info=True)
-        # Deterministic fallback: carry the previous user question as context.
+        return self.fallback_rewrite(question, history)
+
+    def fallback_rewrite(self, question: str, history: list[ChatMessage]) -> str | None:
+        """Deterministic follow-up rewrite (no LLM): the question with the previous user question as
+        context. Used when the LLM rewrite fails, and while the query planner rewrites instead."""
         previous = next((message.content for message in reversed(history) if message.role == "user"), None)
         return f"{question} (konteks: {truncate_to_tokens(previous, 60)})" if previous else None
+
+
+def _without_notice(content: str, notice: object, *, blockquote: bool) -> str:
+    """An answer without the server's notice at its start: the notice stored with the message, or
+    (``blockquote``: a general answer saved before the notice was stored) its leading blockquote."""
+    if isinstance(notice, str) and notice and content.startswith(notice):
+        return content[len(notice) :].lstrip()
+    return _LEADING_NOTICE.sub("", content, count=1) if blockquote else content

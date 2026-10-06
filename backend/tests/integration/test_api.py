@@ -37,9 +37,10 @@ class Api:
         assert response.status_code == 200, response.text
 
 
-async def _build_api(tmp_path, database, fake_llm, *, override_settings: bool = True) -> AsyncIterator[Api]:  # noqa: ANN001
+async def _build_api(tmp_path, database, fake_llm, *, override_settings: bool = True,  # noqa: ANN001
+                     **overrides: Any) -> AsyncIterator[Api]:
     settings = make_settings(tmp_path, auth_enabled=True, bootstrap_admin_email=ADMIN_EMAIL,
-                             bootstrap_admin_password=ADMIN_PASSWORD)
+                             bootstrap_admin_password=ADMIN_PASSWORD, **overrides)
     container = build_container(settings, database=database, llm=fake_llm)
     started: list = []
     container.ingestion.start_in_background = started.append  # never run background ingestion in tests
@@ -76,6 +77,11 @@ async def analyst(api: Api) -> AsyncIterator[httpx.AsyncClient]:
 
 @pytest.fixture
 async def corpus(api: Api) -> dict:
+    return await ingest_corpus(api)
+
+
+async def ingest_corpus(api: Api) -> dict:
+    """The OJK, SIKePO and DJP sample documents, indexed; their document ids by key."""
     settings, database = api.container.settings, api.container.database
     from backend.ingestion import repository
 
@@ -114,7 +120,12 @@ async def test_config_and_health(api: Api) -> None:
         data = config.json()
         assert data["auth_enabled"] is True and data["environment"] == "test"
         assert [d["key"] for d in data["domains"]] == ["finance", "tax"]
-        assert data["models"] == ["test/model-a", "test/model-b"] and data["default_model"] == "test/model-a"
+        assert data["models"] == ["openrouter:test/model-a", "openrouter:test/model-b"]
+        assert data["default_model"] == "openrouter:test/model-a"
+        assert data["model_options"][1] == {
+            "id": "openrouter:test/model-b", "model": "test/model-b", "provider": "openrouter",
+            "provider_label": "OpenRouter",
+        }
         assert data["llm_configured"] is True and data["embedding_model"] == "hashing:feature-hashing-v1:256"
         assert data["general_knowledge_fallback"] is False
         assert data["reranker"] and data["ocr_available"] is False
@@ -281,8 +292,33 @@ async def test_search_groups_sources_and_respects_domain(admin: httpx.AsyncClien
                                                   "domain": "tax"})).json()
     assert all(r["document_id"] == corpus["tax"] for r in tax["results"])
 
+    # without a domain the query's words choose it (the response names it)
+    auto = (await admin.get("/api/search", params={"q": "PPN atas jasa digital"})).json()
+    assert auto["domain"] == "tax" and auto["results"]
+    assert all(r["document_id"] == corpus["tax"] for r in auto["results"])
+
     assert (await admin.get("/api/search", params={"q": "x", "domain": "crypto"})).status_code == 422
     assert (await admin.get("/api/search", params={"q": ""})).status_code == 422
+
+
+async def test_debug_retrieve_routes_like_the_chat(api: Api, admin: httpx.AsyncClient, corpus: dict) -> None:
+    query = "Apa isi Pasal 1 PMK 77 Tahun 2026 tentang PPN?"
+    routed = await admin.post("/api/admin/debug/retrieve", json={"query": query, "include_prompt": True})
+    assert routed.status_code == 200, routed.text
+    data = routed.json()
+    assert data["is_sufficient"] is True and data["trace"]["filters"]["domain"] == "tax"
+    assert data["trace"]["domain"]["used"] == "tax" and data["trace"]["domain"]["reason"] == "hints"
+    assert data["trace"]["plan"]["source"] == "heuristic"  # without use_planner the LLM planner is never called
+    assert api.container.llm.complete_calls == []
+    # the prompt the chat would send first for this retrieval
+    assert data["prompt"].startswith("[system]\n") and "<evidence>" in data["prompt"] and query in data["prompt"]
+    planned = await admin.post("/api/admin/debug/retrieve", json={"query": query, "use_planner": True})
+    assert planned.status_code == 200 and planned.json()["trace"]["plan"]["source"] in {"heuristic", "llm"}
+    kept = (await admin.post("/api/admin/debug/retrieve", json={"query": "kewajiban laporan teknologi informasi bank",
+                                                                "domain": "finance"})).json()["trace"]["domain"]
+    assert (kept["requested"], kept["used"], kept["reason"]) == ("finance", "finance", "requested")
+    bad = await admin.post("/api/admin/debug/retrieve", json={"query": "x", "domain": "crypto"})
+    assert bad.status_code == 422 and error_code(bad) == "invalid_domain"
 
 
 # -- conversations, chat & feedback ------------------------------------------------------------
@@ -324,13 +360,15 @@ async def test_chat_stream_chat_and_feedback(api: Api, admin: httpx.AsyncClient,
         body = "".join([chunk async for chunk in stream.aiter_text()])
     events = [line.removeprefix("event: ") for line in body.splitlines() if line.startswith("event: ")]
     assert events[0] == "conversation" and events[-1] == "done"
-    assert {"status", "analysis", "sources", "token"} <= set(events)
+    assert {"status", "domain", "analysis", "sources", "token"} <= set(events)
+    assert '"requested": "finance", "used": "finance", "reason": "requested"' in body
 
-    answer = await admin.post("/api/chat", json={"message": question, "domain": "finance"})
+    # no domain: the question's words ("OJK") choose finance
+    answer = await admin.post("/api/chat", json={"message": question})
     assert answer.status_code == 200, answer.text
     data = answer.json()
     assert data["is_sufficient"] is True and data["citations"] and "[1]" in data["answer"]
-    assert data["answer_mode"] == "grounded"
+    assert data["answer_mode"] == "grounded" and data["domain"] == "finance"
     await drain_background(api.container.rag)
 
     message_id = data["message_id"]
@@ -351,6 +389,31 @@ async def test_chat_stream_chat_and_feedback(api: Api, admin: httpx.AsyncClient,
 
     logs = (await admin.get("/api/admin/logs")).json()
     assert logs["total"] == 2 and logs["items"][0]["status"] == "success"
+
+
+async def test_hybrid_answer_through_the_api(tmp_path, database, fake_llm) -> None:  # noqa: ANN001
+    # GENERAL_KNOWLEDGE_FALLBACK with the default ANSWER_HYBRID_MODE / ANSWER_RELEVANCE_TAG.
+    fake_llm.answer_chunks = [
+        "<relevansi>bukti: 1 | celah: sanksi</relevansi>\n",
+        "Bank wajib menyampaikan laporan [1].\n\n### Pengetahuan umum (belum diverifikasi)\nSanksi administratif.",
+    ]
+    async for api in _build_api(tmp_path, database, fake_llm, general_knowledge_fallback=True):
+        async with api.client() as admin:
+            await api.login(admin)
+            await ingest_corpus(api)
+            question = "Kapan bank wajib menyampaikan laporan penggunaan teknologi informasi kepada OJK?"
+            answer = await admin.post("/api/chat", json={"message": question, "domain": "finance"})
+            assert answer.status_code == 200, answer.text
+            data = answer.json()
+            assert data["answer_mode"] == "hybrid" and "relevansi" not in data["answer"]
+            assert data["answer"].startswith("Bank wajib menyampaikan laporan [1].") and data["citations"][0]["cited"]
+            assert data["warnings"] == []
+            await drain_background(api.container.rag)
+            conversation = (await admin.get(f"/api/conversations/{data['conversation_id']}")).json()
+            meta = conversation["messages"][-1]["meta"]
+            assert meta["answer_mode"] == "hybrid" and meta["answer_mode_reason"] == "partial_evidence"
+            logs = (await admin.get("/api/admin/logs")).json()
+            assert logs["items"][0]["status"] == "hybrid"
 
 
 # -- upload -----------------------------------------------------------------------------------
