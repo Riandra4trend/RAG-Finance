@@ -192,7 +192,7 @@
      "chat"
     ],
     "summary": "Chat Stream",
-    "description": "Server-Sent Events: conversation, status, analysis, sources, [answer_mode], token*, done | error.",
+    "description": "Server-Sent Events: conversation, status, domain, analysis, sources, [answer_mode], token*, done | error.\n\n``domain`` ({requested, used, reason}) names the domain searched: the one requested, or\nwithout a request the one the question's words point to (a follow-up keeps its\nconversation's domain); ``reason`` is one of retrieval.service.DOMAIN_REASONS.\n\n``answer_mode`` ({mode: hybrid | general | no_answer, reason: insufficient_evidence |\nevidence_not_relevant | partial_evidence}) tells the client to discard the text streamed so\nfar; the text of that mode follows. A hybrid answer may be announced only by ``done``\n(``done.answer_mode`` is always the final mode, ``done.answer`` the final text).",
     "operationId": "chat_stream_api_chat_stream_post",
     "requestBody": {
      "content": {
@@ -983,7 +983,7 @@
      "search"
     ],
     "summary": "Search",
-    "description": "Hybrid resource search (no LLM): documents ranked by their best matching passages.",
+    "description": "Hybrid resource search (no LLM): documents ranked by their best matching passages.\n\nWithout ``domain`` the query's words choose it, as in the chat (the response names it).",
     "operationId": "search_api_search_get",
     "parameters": [
      {
@@ -1002,8 +1002,14 @@
       "in": "query",
       "required": false,
       "schema": {
-       "type": "string",
-       "default": "finance",
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
        "title": "Domain"
       }
      },
@@ -1645,7 +1651,7 @@
      "admin"
     ],
     "summary": "Debug Retrieve",
-    "description": "Run the retrieval pipeline without the LLM and return the full trace.",
+    "description": "Run the retrieval pipeline without the answer LLM and return the full trace.\n\nThe LLM query planner runs only with ``use_planner`` (it spends quota); the prompt is the\none the chat would send first for this retrieval.",
     "operationId": "debug_retrieve_api_admin_debug_retrieve_post",
     "requestBody": {
      "content": {
@@ -1664,6 +1670,235 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/DebugRetrieveResponse"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/settings/llm": {
+   "get": {
+    "tags": [
+     "settings"
+    ],
+    "summary": "Get Llm Settings",
+    "operationId": "get_llm_settings_api_settings_llm_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LlmSettingsOut"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/settings/llm/connections": {
+   "post": {
+    "tags": [
+     "settings"
+    ],
+    "summary": "Create Connection",
+    "operationId": "create_connection_api_settings_llm_connections_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/LlmConnectionCreate"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LlmConnectionOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/settings/llm/connections/{connection_id}": {
+   "patch": {
+    "tags": [
+     "settings"
+    ],
+    "summary": "Update Connection",
+    "operationId": "update_connection_api_settings_llm_connections__connection_id__patch",
+    "parameters": [
+     {
+      "name": "connection_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Connection Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/LlmConnectionUpdate"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LlmConnectionOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "settings"
+    ],
+    "summary": "Delete Connection",
+    "operationId": "delete_connection_api_settings_llm_connections__connection_id__delete",
+    "parameters": [
+     {
+      "name": "connection_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Connection Id"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Successful Response"
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/settings/llm/discover": {
+   "post": {
+    "tags": [
+     "settings"
+    ],
+    "summary": "Discover Models",
+    "operationId": "discover_models_api_settings_llm_discover_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DiscoverRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DiscoverResultOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/settings/llm/preferences": {
+   "put": {
+    "tags": [
+     "settings"
+    ],
+    "summary": "Set Preferences",
+    "operationId": "set_preferences_api_settings_llm_preferences_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/LlmPreferencesIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LlmSettingsOut"
         }
        }
       }
@@ -1891,8 +2126,22 @@
       "type": "array",
       "title": "Models"
      },
+     "model_options": {
+      "items": {
+       "$ref": "#/components/schemas/ModelOptionOut"
+      },
+      "type": "array",
+      "title": "Model Options"
+     },
      "default_model": {
-      "type": "string",
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
       "title": "Default Model"
      },
      "llm_configured": {
@@ -1935,6 +2184,7 @@
      "auth_enabled",
      "domains",
      "models",
+     "model_options",
      "default_model",
      "llm_configured",
      "general_knowledge_fallback",
@@ -2056,9 +2306,15 @@
       "default": ""
      },
      "domain": {
-      "type": "string",
-      "title": "Domain",
-      "default": "finance"
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Domain"
      },
      "conversation_id": {
       "anyOf": [
@@ -2128,6 +2384,17 @@
       "format": "uuid",
       "title": "Message Id"
      },
+     "domain": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Domain"
+     },
      "answer": {
       "type": "string",
       "title": "Answer"
@@ -2136,6 +2403,7 @@
       "type": "string",
       "enum": [
        "grounded",
+       "hybrid",
        "general",
        "no_answer"
       ],
@@ -2527,9 +2795,15 @@
       "title": "Query"
      },
      "domain": {
-      "type": "string",
-      "title": "Domain",
-      "default": "finance"
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Domain"
      },
      "sources": {
       "items": {
@@ -2546,6 +2820,11 @@
      "include_prompt": {
       "type": "boolean",
       "title": "Include Prompt",
+      "default": false
+     },
+     "use_planner": {
+      "type": "boolean",
+      "title": "Use Planner",
       "default": false
      }
     },
@@ -2594,6 +2873,121 @@
      "is_sufficient"
     ],
     "title": "DebugRetrieveResponse"
+   },
+   "DiscoverRequest": {
+    "properties": {
+     "provider": {
+      "type": "string",
+      "maxLength": 32,
+      "minLength": 1,
+      "title": "Provider"
+     },
+     "api_key": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 1000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Api Key"
+     },
+     "base_url": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 512
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Base Url"
+     },
+     "connection_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Connection Id"
+     }
+    },
+    "type": "object",
+    "required": [
+     "provider"
+    ],
+    "title": "DiscoverRequest"
+   },
+   "DiscoverResultOut": {
+    "properties": {
+     "ok": {
+      "type": "boolean",
+      "title": "Ok"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "unverified",
+       "ok",
+       "invalid_key",
+       "quota",
+       "error",
+       "undecryptable"
+      ],
+      "title": "Status"
+     },
+     "error": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Error"
+     },
+     "models": {
+      "items": {
+       "$ref": "#/components/schemas/DiscoveredModelOut"
+      },
+      "type": "array",
+      "title": "Models"
+     }
+    },
+    "type": "object",
+    "required": [
+     "ok",
+     "status",
+     "error",
+     "models"
+    ],
+    "title": "DiscoverResultOut"
+   },
+   "DiscoveredModelOut": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "recommended": {
+      "type": "boolean",
+      "title": "Recommended"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "recommended"
+    ],
+    "title": "DiscoveredModelOut"
    },
    "DomainInfo": {
     "properties": {
@@ -3093,6 +3487,357 @@
     ],
     "title": "JobOut"
    },
+   "LlmConnectionCreate": {
+    "properties": {
+     "provider": {
+      "type": "string",
+      "maxLength": 32,
+      "minLength": 1,
+      "title": "Provider"
+     },
+     "api_key": {
+      "type": "string",
+      "maxLength": 1000,
+      "minLength": 1,
+      "title": "Api Key"
+     },
+     "label": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 120
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Label"
+     },
+     "base_url": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 512
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Base Url"
+     },
+     "models": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 200,
+      "title": "Models"
+     },
+     "enabled": {
+      "type": "boolean",
+      "title": "Enabled",
+      "default": true
+     },
+     "priority": {
+      "type": "integer",
+      "maximum": 1000.0,
+      "minimum": 0.0,
+      "title": "Priority",
+      "default": 0
+     }
+    },
+    "type": "object",
+    "required": [
+     "provider",
+     "api_key"
+    ],
+    "title": "LlmConnectionCreate"
+   },
+   "LlmConnectionOut": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "source": {
+      "type": "string",
+      "const": "db",
+      "title": "Source"
+     },
+     "read_only": {
+      "type": "boolean",
+      "title": "Read Only"
+     },
+     "provider": {
+      "type": "string",
+      "title": "Provider"
+     },
+     "label": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Label"
+     },
+     "base_url": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Base Url"
+     },
+     "key_hint": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Key Hint"
+     },
+     "models": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Models"
+     },
+     "enabled": {
+      "type": "boolean",
+      "title": "Enabled"
+     },
+     "priority": {
+      "type": "integer",
+      "title": "Priority"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "unverified",
+       "ok",
+       "invalid_key",
+       "quota",
+       "error",
+       "undecryptable"
+      ],
+      "title": "Status"
+     },
+     "status_message": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Status Message"
+     },
+     "last_checked_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last Checked At"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "source",
+     "read_only",
+     "provider",
+     "label",
+     "base_url",
+     "key_hint",
+     "models",
+     "enabled",
+     "priority",
+     "status",
+     "status_message",
+     "last_checked_at"
+    ],
+    "title": "LlmConnectionOut"
+   },
+   "LlmConnectionUpdate": {
+    "properties": {
+     "label": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 120
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Label"
+     },
+     "api_key": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 1000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Api Key"
+     },
+     "base_url": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 512
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Base Url"
+     },
+     "models": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array",
+        "maxItems": 200
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Models"
+     },
+     "enabled": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Enabled"
+     },
+     "priority": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 1000.0,
+        "minimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Priority"
+     }
+    },
+    "type": "object",
+    "title": "LlmConnectionUpdate"
+   },
+   "LlmPreferencesIn": {
+    "properties": {
+     "default_model": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 300
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Default Model"
+     },
+     "fallback_models": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 20,
+      "title": "Fallback Models"
+     }
+    },
+    "type": "object",
+    "title": "LlmPreferencesIn"
+   },
+   "LlmSettingsOut": {
+    "properties": {
+     "providers": {
+      "items": {
+       "$ref": "#/components/schemas/ProviderInfoOut"
+      },
+      "type": "array",
+      "title": "Providers"
+     },
+     "connections": {
+      "items": {
+       "$ref": "#/components/schemas/LlmConnectionOut"
+      },
+      "type": "array",
+      "title": "Connections"
+     },
+     "default_model": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Default Model"
+     },
+     "fallback_models": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Fallback Models"
+     },
+     "model_options": {
+      "items": {
+       "$ref": "#/components/schemas/ModelOptionOut"
+      },
+      "type": "array",
+      "title": "Model Options"
+     },
+     "can_store_keys": {
+      "type": "boolean",
+      "title": "Can Store Keys"
+     }
+    },
+    "type": "object",
+    "required": [
+     "providers",
+     "connections",
+     "default_model",
+     "fallback_models",
+     "model_options",
+     "can_store_keys"
+    ],
+    "title": "LlmSettingsOut"
+   },
    "LogDetail": {
     "properties": {
      "id": {
@@ -3576,6 +4321,103 @@
      "created_at"
     ],
     "title": "MessageOut"
+   },
+   "ModelOptionOut": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "model": {
+      "type": "string",
+      "title": "Model"
+     },
+     "provider": {
+      "type": "string",
+      "title": "Provider"
+     },
+     "provider_label": {
+      "type": "string",
+      "title": "Provider Label"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "model",
+     "provider",
+     "provider_label"
+    ],
+    "title": "ModelOptionOut"
+   },
+   "ProviderInfoOut": {
+    "properties": {
+     "key": {
+      "type": "string",
+      "title": "Key"
+     },
+     "label": {
+      "type": "string",
+      "title": "Label"
+     },
+     "protocol": {
+      "type": "string",
+      "enum": [
+       "openai",
+       "anthropic"
+      ],
+      "title": "Protocol"
+     },
+     "default_base_url": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Default Base Url"
+     },
+     "base_url_required": {
+      "type": "boolean",
+      "title": "Base Url Required"
+     },
+     "base_url_editable": {
+      "type": "boolean",
+      "title": "Base Url Editable"
+     },
+     "recommended_models": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Recommended Models"
+     },
+     "key_url": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Key Url"
+     }
+    },
+    "type": "object",
+    "required": [
+     "key",
+     "label",
+     "protocol",
+     "default_base_url",
+     "base_url_required",
+     "base_url_editable",
+     "recommended_models",
+     "key_url"
+    ],
+    "title": "ProviderInfoOut"
    },
    "RelationOut": {
     "properties": {

@@ -65,7 +65,7 @@ Official source ─► crawler.discover (listing + pagination) ─► upsert doc
 | Frontend | Next.js 16 App Router, React 19, TypeScript, Tailwind CSS, TanStack Query |
 | Database / vectors | PostgreSQL 17 + pgvector 0.8 (per-model partial HNSW indexes) |
 | Keyword search | PostgreSQL full-text search (`indonesian` config) with a precision-first cascade |
-| LLM | OpenRouter (default `deepseek/deepseek-v4-flash`) or Google Gemini (`gemini-3.8-flash`); streaming, usage & cost |
+| LLM | Router over the providers with an API key: OpenAI, Anthropic, Google Gemini, DeepSeek, Qwen, OpenRouter, Mistral, xAI, Groq or any OpenAI-compatible API (keys added in **Settings** only); streaming, key rotation and model fallback, usage & cost |
 | Embeddings | Configurable: OpenRouter / any OpenAI-compatible API / Gemini / local fastembed / offline hashing |
 | Reranking | Configurable: none / LLM listwise / HTTP rerank API / local cross-encoder |
 | OCR | Tesseract (`ind+eng`), only for pages without a text layer |
@@ -118,7 +118,11 @@ python -m backend.scripts.ingest initialize                 # full crawl of all 
 python -m backend.scripts.ingest initialize --limit 20      # quick trial: 20 docs per source
 ```
 
-Minimum `.env` for local development **without any API key** (search works, answers need a key):
+Chat API keys are **not** read from `.env`: after starting the app, add them in
+**Settings → LLM providers & API keys** (see [Using the application](#using-the-application)). Without one, search
+works but answers do not.
+
+Minimum `.env` for local development (no API key at all):
 
 ```bash
 AUTH_ENABLED=false
@@ -126,7 +130,7 @@ EMBEDDING_PROVIDER=hashing
 EMBEDDING_DIMENSION=384
 ```
 
-With an OpenRouter key (full experience):
+With OpenRouter embeddings (the key here is used for embeddings only):
 
 ```bash
 OPENROUTER_API_KEY=sk-or-...
@@ -135,11 +139,10 @@ EMBEDDING_MODEL=qwen/qwen3-embedding-0.6b
 EMBEDDING_DIMENSION=1024
 ```
 
-Or with a Google Gemini key (used when `OPENROUTER_API_KEY` is empty):
+Or with Gemini embeddings (again for embeddings only):
 
 ```bash
 GEMINI_API_KEY=...                        # https://aistudio.google.com/apikey
-GEMINI_MODEL=gemini-3.8-flash
 EMBEDDING_PROVIDER=gemini
 EMBEDDING_MODEL=gemini-embedding-2
 EMBEDDING_DIMENSION=768
@@ -152,12 +155,11 @@ as one request (about 1,000 texts a day, roughly 10 documents); see
 tax-first recipe. A full crawl on the free tier takes months, so enable billing on the key's
 project for it.
 
-Or keep Gemini for answers and embed **locally, free and without any quota** (fastembed /
-ONNX Runtime on the CPU, included in the Docker image; the model, about 135 MB, is
-downloaded once into the `backend_data` volume):
+Or embed **locally, free and without any quota** (fastembed / ONNX Runtime on the CPU,
+included in the Docker image; the model, about 135 MB, is downloaded once into the
+`backend_data` volume) - no API key in `.env` at all:
 
 ```bash
-GEMINI_API_KEY=...
 EMBEDDING_PROVIDER=fastembed
 EMBEDDING_MODEL=Xenova/multilingual-e5-small   # int8 ONNX export; "query: "/"passage: " added automatically
 EMBEDDING_DIMENSION=384
@@ -201,7 +203,7 @@ All settings live in `backend/config/settings.py` and are read from environment 
 |---|---|
 | Security | `SECRET_KEY` (required in production), `AUTH_ENABLED`, `BOOTSTRAP_ADMIN_EMAIL/PASSWORD`, `RATE_LIMIT_*` |
 | Database | `DATABASE_URL`, `FTS_CONFIG` |
-| LLM | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` or `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_REASONING_EFFORT`; `LLM_MODELS` (UI selector), `LLM_FALLBACK_MODELS` (tried when a model is overloaded or out of quota), `LLM_PRICING` |
+| LLM | API keys, chat models, default and fallback models: **Settings** only. `.env`: `GEMINI_REASONING_EFFORT`, `GEMINI_THINKING_TOKENS`, `LLM_FIRST_TOKEN_TIMEOUT_SECONDS`, `LLM_TEMPERATURE`, `LLM_MAX_OUTPUT_TOKENS`, `LLM_PRICING` |
 | Embeddings | `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSION`, `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`, `EMBEDDING_QUERY_PREFIX` |
 | Reranking | `RERANKER_PROVIDER`, `RERANKER_MODEL`, `RERANKER_BASE_URL`, `RERANKER_TOP_N`, `RERANKER_WEIGHT` |
 | Ranking | `RANKING_WEIGHT_{SEMANTIC,KEYWORD,AUTHORITY,STATUS,METADATA,RECENCY,TITLE,OFF_TOPIC}`, `RETRIEVAL_MIN_SIMILARITY`, `CONTEXT_MAX_TOKENS`, `CONTEXT_MAX_CHUNKS(_PER_DOCUMENT)`, `CONTEXT_MAX_AMENDMENT_CHUNKS` (latest amended wording of articles added to the evidence; 0 = off) |
@@ -424,6 +426,17 @@ question ─► conversation memory (summary + recent turns; follow-ups rewritte
 * **Admin** — vector DB controls and live job progress, source health, statistics
   (documents, chunks, vector index, queries, latency, tokens, cost, feedback), uploads,
   retrieval logs and the RAG debugger.
+* **Settings** (admins) — LLM providers & API keys. Add a row per key: pick the provider
+  (OpenAI, Anthropic, Google Gemini, DeepSeek, Qwen, OpenRouter, Mistral, xAI, Groq, or a
+  custom OpenAI-compatible base URL such as Ollama), paste the key, click *Test & load
+  models* and tick the models to offer. The chat model picker then shows only the models of
+  providers that have a key. Several keys of one provider are tried in their priority order,
+  so when one runs out of quota (HTTP 429) or is rejected, the next key answers; after that
+  the fallback models (also set here, with the default model) are tried. Keys are encrypted
+  in the database with a key derived from `SECRET_KEY` (without `SECRET_KEY` nothing can be
+  stored; if it changes, keys must be entered again) and are never sent back to the browser
+  - only their last four characters. This is the only place chat keys come from:
+  `GEMINI_API_KEY` / `OPENROUTER_API_KEY` in `.env` are used for embeddings only.
 
 API documentation (development): `http://localhost:8000/docs`.
 
@@ -497,7 +510,7 @@ chunk sizes and the reranker — a good-looking answer is not evidence of a good
 ## Deployment
 
 ```bash
-# Set SECRET_KEY, AUTH_ENABLED=true, GEMINI_API_KEY or OPENROUTER_API_KEY, BOOTSTRAP_ADMIN_* in .env, then:
+# Set SECRET_KEY, AUTH_ENABLED=true, BOOTSTRAP_ADMIN_* in .env, then (and add an LLM key in Settings):
 docker compose --profile app up -d --build
 ```
 
@@ -521,7 +534,8 @@ validation (extension allow-list, magic-byte sniffing, size limit, zip-bomb and 
 checks, content-addressed storage), SSRF protection for crawling (host allow-lists checked
 on every redirect, private-address rejection), strict TLS, security headers, no secrets in
 the frontend, prompt-injection defence for all document content, and a production start-up
-check that refuses unsafe configuration.
+check that refuses unsafe configuration. LLM API keys added in Settings are admin-only,
+write-only and encrypted at rest (Fernet, key derived from `SECRET_KEY`).
 
 ---
 
@@ -529,7 +543,7 @@ check that refuses unsafe configuration.
 
 | Symptom | Fix |
 |---|---|
-| Chat shows "Missing LLM API key" | Set `GEMINI_API_KEY` or `OPENROUTER_API_KEY`; retrieval and search work without it. |
+| Chat shows "Missing LLM API key" | Add a key in Settings → LLM providers & API keys; retrieval and search work without it. |
 | Many "HTTP 429" embedding failures with Gemini | Free-tier quota: set `EMBEDDING_REQUESTS_PER_MINUTE=90` / `EMBEDDING_TOKENS_PER_MINUTE=25000`, lower `INGESTION_CONCURRENCY`, run *Retry failed* for old failures and *Update Vector DB* after the reset (midnight Pacific), or enable billing. See [Embedding quota](#embedding-quota-gemini-free-tier). |
 | Job ends "Embedding quota exhausted (resets …)" | The daily embedding quota ran out; unfinished documents stay `pending`. Run *Update Vector DB* after the reset, or the CLI with `--wait-for-quota`. |
 | Search errors about embeddings | `EMBEDDING_PROVIDER`/`DIMENSION` must match an indexed model; run *Update Vector DB* after changing them. |
