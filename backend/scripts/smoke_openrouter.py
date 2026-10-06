@@ -1,6 +1,7 @@
 import asyncio
 
 from backend.config.settings import get_settings
+from backend.db.session import get_database
 from backend.llm import LlmAuthenticationError, OpenRouterClient
 from backend.logging.structured import configure_logging
 from backend.models.llm import ChatMessage
@@ -10,7 +11,7 @@ async def main() -> None:
     settings = get_settings()
     configure_logging(settings.log_level)
 
-    client = OpenRouterClient(settings)
+    client = OpenRouterClient(settings, database=get_database())  # the keys added in Settings
     messages = [
         ChatMessage(
             role="system",
@@ -22,7 +23,7 @@ async def main() -> None:
         ),
     ]
 
-    print(f"Provider: {client.provider_name}  Model: {settings.llm_default_model}")
+    print(f"Model: {await client.default_model()}")
     print("Streaming response:")
 
     try:

@@ -41,7 +41,7 @@ PSYCOPG_DSN = TEST_DATABASE_URL.replace("postgresql+psycopg://", "postgresql://"
 TABLES = (
     "chunk_embeddings", "document_chunks", "document_relations", "document_versions", "documents",
     "ingestion_errors", "ingestion_jobs", "messages", "conversations", "retrieval_logs", "users",
-    "embedding_models", "embedding_cache", "sources",
+    "embedding_models", "embedding_cache", "sources", "llm_connections", "app_settings",
 )
 
 
@@ -77,6 +77,29 @@ def make_settings(tmp_path: Path | None = None, **overrides: Any) -> Settings:
     return Settings(**values)
 
 
+def keyed_router(settings: Settings, transport: Any = None) -> Any:
+    """The real LLM router with one key, as if added in Settings: the provider of the key set in
+    ``settings`` (gemini_api_key / openrouter_api_key), its models, default and fallback models."""
+    from backend.llm.connections import Catalog, Endpoint
+    from backend.llm.openrouter import OpenRouterClient
+    from backend.llm.providers import PROVIDERS, qualify
+
+    client = OpenRouterClient(settings, transport=transport)
+    catalog = Catalog()
+    api_key = settings.llm_api_key
+    if api_key is not None:
+        provider = settings.llm_provider
+        endpoint = Endpoint(
+            provider, str(settings.llm_base_url).rstrip("/"), api_key.get_secret_value(), "test-key",
+            PROVIDERS[provider].label,
+        )
+        catalog.add(endpoint, list(dict.fromkeys([*settings.available_models, *settings.llm_fallback_models])))
+        catalog.default_model = qualify(provider, settings.llm_default_model)
+        catalog.fallback_models = [qualify(provider, model) for model in dict.fromkeys(settings.llm_fallback_models)]
+    client._catalog, client._loaded_at = catalog, float("inf")  # never reloaded from a database
+    return client
+
+
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     return make_settings(tmp_path)
@@ -96,12 +119,38 @@ class FakeLLM:
     answer_script: list[list[str]] = field(default_factory=list)
     completion: str = "pertanyaan mandiri"
     configured: bool = True
+    models: list[str] = field(default_factory=lambda: ["test/model-a", "test/model-b"])
     stream_calls: list[list[ChatMessage]] = field(default_factory=list)
     complete_calls: list[list[ChatMessage]] = field(default_factory=list)
 
     @property
     def is_configured(self) -> bool:
         return self.configured
+
+    # The router's model catalog: every model is an OpenRouter model of the .env key.
+    async def model_options(self) -> list[Any]:
+        from backend.llm.connections import ModelOption
+
+        if not self.configured:
+            return []
+        return [ModelOption(f"openrouter:{model}", model, "openrouter", "OpenRouter") for model in self.models]
+
+    async def default_model(self) -> str | None:
+        options = await self.model_options()
+        return options[0].id if options else None
+
+    async def resolve_model(self, requested: str | None) -> str | None:
+        from backend.llm.exceptions import UnknownModelError
+
+        if not requested:
+            return await self.default_model()
+        for option in await self.model_options():
+            if requested in (option.id, option.model):
+                return option.id
+        raise UnknownModelError(f"Model '{requested}' is not enabled.")
+
+    def invalidate(self) -> None:
+        return None
 
     async def stream_chat(self, messages, *, model=None, temperature=None, max_tokens=None):  # noqa: ANN001
         self.stream_calls.append(list(messages))

@@ -47,7 +47,7 @@ def build_container(
         set_database(database)
     database = database or get_database()
     embedder = embedder or create_embedder(settings)
-    llm = llm or OpenRouterClient(settings)
+    llm = llm or OpenRouterClient(settings, database=database)
     reranker = reranker or create_reranker(settings, llm)
     storage = FileStorage(settings.storage_dir)
     retrieval = RetrievalService(settings=settings, database=database, embedder=embedder, reranker=reranker)

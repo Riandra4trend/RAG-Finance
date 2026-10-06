@@ -21,8 +21,8 @@ import { processingStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 25;
-/** `retrieval_logs.status`: one per answer mode (grounded, general, no_answer), plus failed and stopped turns. */
-const STATUSES = ["success", "general", "no_evidence", "error", "stopped"];
+/** `retrieval_logs.status`: one per answer mode (grounded, hybrid, general, no_answer), plus failed and stopped turns. */
+const STATUSES = ["success", "hybrid", "general", "no_evidence", "error", "stopped"];
 
 function toInt(value: string): number | undefined {
   const parsed = Number.parseInt(value, 10);

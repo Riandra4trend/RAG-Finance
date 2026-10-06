@@ -27,8 +27,11 @@ const config: AppConfig = {
     { key: "finance", label: "Finance / Keuangan", short_label: "Keuangan", description: "", suggested_questions: [] },
     { key: "tax", label: "Tax / Perpajakan", short_label: "Perpajakan", description: "", suggested_questions: [] },
   ],
-  models: ["gemini"],
-  default_model: "gemini",
+  models: ["gemini:gemini-2.5-flash"],
+  model_options: [
+    { id: "gemini:gemini-2.5-flash", model: "gemini-2.5-flash", provider: "gemini", provider_label: "Google Gemini" },
+  ],
+  default_model: "gemini:gemini-2.5-flash",
   llm_configured: true,
   general_knowledge_fallback: false,
   embedding_model: "gemini-embedding-2",

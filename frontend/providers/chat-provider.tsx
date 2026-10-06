@@ -17,11 +17,13 @@ import { queryKeys, useConfig } from "@/hooks/use-api";
 import { toApiError } from "@/lib/api/client";
 import { redirectOnUnauthorized } from "@/lib/auth";
 import { streamChat } from "@/lib/api/endpoints";
+import { resolveChatModel } from "@/lib/models";
 import type {
   AnalysisEvent,
   AnswerMode,
   ChatRequest,
   Citation,
+  DomainReason,
   DoneEvent,
   PipelineStage,
   StreamErrorEvent,
@@ -34,7 +36,15 @@ export interface LiveTurn {
   key: string;
   question: string;
   regenerate: boolean;
+  /** The domain the request named; null = "Otomatis" (the server picks it). */
+  requestedDomain: string | null;
+  /**
+   * The domain searched: the conversation's (provisional, from `conversation`), then the one the
+   * `domain` event names. "" until the server says.
+   */
   domain: string;
+  /** Why the server searched `domain` (from the `domain` event). */
+  domainReason: DomainReason | null;
   conversationId: string | null;
   userMessageId: string | null;
   assistantMessageId: string | null;
@@ -57,8 +67,9 @@ export interface LiveTurn {
 interface ChatContextValue {
   turn: LiveTurn | null;
   isStreaming: boolean;
-  domain: string;
-  setDomain: (domain: string) => void;
+  /** The domain chosen for the next question; null = "Otomatis" (the default). */
+  domain: string | null;
+  setDomain: (domain: string | null) => void;
   model: string | null;
   setModel: (model: string) => void;
   send: (message: string, conversationId: string | null) => void;
@@ -112,8 +123,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     turnRef.current = turn;
   }, [turn]);
 
-  const domain = domainChoice ?? config.data?.domains[0]?.key ?? "finance";
-  const model = modelChoice ?? config.data?.default_model ?? null;
+  // No choice ("Otomatis"): requests omit the domain and the server routes the question.
+  const domain = domainChoice;
+  // A chosen model whose key was removed (or disabled) falls back to the default model.
+  const model = resolveChatModel(modelChoice, config.data);
 
   const update = useCallback((key: string, patch: (current: LiveTurn) => Partial<LiveTurn>) => {
     setTurn((current) => (current && current.key === key ? { ...current, ...patch(current) } : current));
@@ -126,12 +139,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       controllerRef.current = controller;
       turnCounter += 1;
       const key = `turn-${turnCounter}`;
-      const requestDomain = request.domain ?? domain;
       setTurn({
         key,
         question,
         regenerate: Boolean(request.regenerate),
-        domain: requestDomain,
+        requestedDomain: request.domain ?? null,
+        domain: request.domain ?? "",
+        domainReason: null,
         conversationId: request.conversation_id ?? null,
         userMessageId: null,
         assistantMessageId: null,
@@ -174,6 +188,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             case "status":
               update(key, () => ({ stage: event.data.stage, stageMessage: event.data.message }));
               break;
+            case "domain":
+              // The domain actually searched (routed automatically, or rerouted from the one asked for).
+              update(key, () => ({ domain: event.data.used, domainReason: event.data.reason }));
+              break;
             case "analysis":
               update(key, () => ({ analysis: event.data }));
               break;
@@ -206,8 +224,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
               break;
             case "done":
               finished = true;
-              update(key, () => ({
+              update(key, (current) => ({
                 done: event.data,
+                domain: event.data.domain ?? current.domain,
                 answer: event.data.answer,
                 sources: event.data.citations,
                 nearMisses: event.data.near_misses,
@@ -238,14 +257,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         if (conversationId) void queryClient.invalidateQueries({ queryKey: queryKeys.conversation(conversationId) });
       }
     },
-    [config.data, domain, queryClient, router, update],
+    [config.data, queryClient, router, update],
   );
 
   const send = useCallback(
     (message: string, conversationId: string | null) => {
       const text = message.trim();
       if (!text || controllerRef.current) return;
-      const request: ChatRequest = { message: text, domain };
+      const request: ChatRequest = { message: text };
+      if (domain) request.domain = domain; // "Otomatis": no domain, the server routes the question
       if (conversationId) request.conversation_id = conversationId;
       if (model) request.model = model;
       void run(request, text, conversationId === null);
@@ -256,7 +276,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const regenerate = useCallback(
     (conversationId: string) => {
       if (controllerRef.current) return;
-      const request: ChatRequest = { conversation_id: conversationId, domain, regenerate: true, message: "" };
+      const request: ChatRequest = { conversation_id: conversationId, regenerate: true, message: "" };
+      if (domain) request.domain = domain;
       if (model) request.model = model;
       void run(request, "", false);
     },
@@ -271,7 +292,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       regenerate(current.conversationId);
       return;
     }
-    const request: ChatRequest = { message: current.question, domain: current.domain };
+    // The same request again: an automatic one stays automatic.
+    const request: ChatRequest = { message: current.question };
+    if (current.requestedDomain) request.domain = current.requestedDomain;
     if (model) request.model = model;
     void run(request, current.question, current.startedFromNewChat);
   }, [model, regenerate, run]);

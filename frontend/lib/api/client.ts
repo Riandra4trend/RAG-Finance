@@ -112,7 +112,7 @@ export function apiUrl(path: string, params?: QueryParams): string {
 }
 
 export interface RequestOptions {
-  method?: "GET" | "POST" | "PATCH" | "DELETE";
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   params?: QueryParams;
   /** Serialised as JSON. */
   json?: unknown;

@@ -13,7 +13,7 @@ from backend.embeddings.openai_compatible import OpenAICompatibleEmbedder
 from backend.llm.exceptions import LlmAuthenticationError, LlmProviderError
 from backend.llm.openrouter import OpenRouterClient
 from backend.models.llm import ChatMessage
-from backend.tests.conftest import make_settings
+from backend.tests.conftest import keyed_router, make_settings
 from backend.utils.sse import format_sse
 
 # -- passwords & tokens -----------------------------------------------------------------------
@@ -106,7 +106,7 @@ def sse_lines(*payloads: object) -> bytes:
 
 def llm_client(handler, **overrides) -> OpenRouterClient:  # noqa: ANN001, ANN003
     settings = make_settings(openrouter_api_key="sk-test", openrouter_site_url="https://example.test", **overrides)
-    return OpenRouterClient(settings, transport=httpx.MockTransport(handler))
+    return keyed_router(settings, httpx.MockTransport(handler))
 
 
 async def test_stream_chat_parses_content_and_usage_only_chunk() -> None:
@@ -194,7 +194,7 @@ async def test_missing_api_key_raises_before_any_request() -> None:
     def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
         raise AssertionError("no request expected")
 
-    client = OpenRouterClient(make_settings(openrouter_api_key=None), transport=httpx.MockTransport(handler))
+    client = keyed_router(make_settings(openrouter_api_key=None), httpx.MockTransport(handler))
     assert client.is_configured is False
     with pytest.raises(LlmAuthenticationError):
         await client.complete_chat([ChatMessage(role="user", content="x")])

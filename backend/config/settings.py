@@ -7,6 +7,7 @@ variables without touching code. See ``.env.example`` for documentation of each 
 
 import json
 from functools import lru_cache
+from pathlib import PurePath
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -80,6 +81,9 @@ class Settings(BaseSettings):
     llm_pricing: dict[str, dict[str, float]] = Field(default_factory=dict)
     request_timeout_seconds: float = 60.0
     llm_stream_idle_timeout_seconds: float = 120.0
+    # A model that sends nothing for this long (0 = no limit) is replaced by the next of
+    # LLM_FALLBACK_MODELS: overloaded free-tier models sometimes accept a request and stall.
+    llm_first_token_timeout_seconds: float = Field(default=60.0, ge=0)
 
     # --- LLM (Google Gemini, OpenAI-compatible endpoint) ------------------------------
     # Used when OPENROUTER_API_KEY is not set.
@@ -142,16 +146,57 @@ class Settings(BaseSettings):
     ranking_weight_metadata: float = 0.35
     ranking_weight_recency: float = 0.05
     ranking_weight_title: float = 0.3
-    # Subtracted from tax documents whose DJP categories are empty or only "Lainnya".
+    # Subtracted from tax documents whose only DJP category is "Lainnya" (an empty list means
+    # "not categorised", like a missing one, and is not penalised).
     ranking_weight_off_topic: float = 0.2
+    # Subtracted from a revoked chunk whose successor regulation is also retrieved (current mode).
+    ranking_succession_demotion: float = Field(default=0.3, ge=0)
     # Embedding-model specific: 0.35 suits qwen3-embedding; gemini-embedding-2 scores even
     # unrelated chunks 0.54-0.62, so use about 0.60 there; e5 models score everything
     # 0.77-0.91: 0.834 for multilingual-e5-small, between the highest off-topic (0.832) and the
     # lowest relevant (0.835) top score measured (calibrate with backend/evaluation).
     retrieval_min_similarity: float = 0.35
+    # Searches per part of a multi-part question (planner.PlanPart), on top of the whole question's.
+    retrieval_part_vector_candidates: int = Field(default=24, ge=1)
+    retrieval_part_keyword_candidates: int = Field(default=24, ge=1)
+    # Relevance floor of chunks of a regulation the query planner proposed (Candidate.planned_match;
+    # 0.6 with an article match), below the 0.55 / 0.7 of a regulation the user names.
+    retrieval_planned_ref_floor: float = Field(default=0.45, ge=0, le=1)
+    # Append the question's glossary topics to the embedded text ("... (wajib pajak badan)"). A
+    # colloquial question embeds closer to the statutory text without them; plan parts embed
+    # statutory wording of their own.
+    retrieval_embed_topic_suffix: bool = False
+    # pgvector HNSW candidate list per scan (recall vs. latency, max 1000) and the over-fetch of
+    # the filtered k-NN scan (limit x overfetch rows, then the exact order).
+    retrieval_hnsw_ef_search: int = Field(default=400, ge=1, le=1000)
+    retrieval_vector_overfetch: int = Field(default=4, ge=1)
+    # Time limit of one vector search statement (0 = none); a search that runs out finds nothing
+    # and the question is answered from the other searches.
+    retrieval_vector_statement_timeout_ms: int = Field(default=1500, ge=0)
+    # Full-text concepts found in more than this share of a domain's chunks only rank, never filter.
+    keyword_high_df_ratio: float = Field(default=0.12, ge=0, le=1)
+    # The loosest full-text tier ("any") only combines concepts at most this common.
+    keyword_any_tier_max_df: float = Field(default=0.03, ge=0, le=1)
+    # Time limit of one full-text tier query (0 = none); a tier that runs out keeps the rows
+    # the stricter tiers found.
+    keyword_statement_timeout_ms: int = Field(default=800, ge=0)
+    # Time all full-text searches of one question may take together in one domain (the question's,
+    # each plan part's and those inside named or planned regulations; 0 = none): each tier gets
+    # at most what is left, and no tier starts once it is spent.
+    keyword_phase_budget_ms: int = Field(default=1200, ge=0)
+    # Word document frequencies per domain (JSON built from ts_stat after ingestion by
+    # backend/scripts/build_lexeme_stats.py; re-read within a minute of a rebuild). Empty = next
+    # to STORAGE_DIR (backend/.data/lexeme_df.json natively, /app/data/lexeme_df.json in Docker,
+    # inside the persistent volume). When the file is missing a built-in list of common words is used.
+    lexeme_stats_path: str | None = None
     context_max_tokens: int = 6000
     context_max_chunks: int = 10
     context_max_chunks_per_document: int = 4
+    # Questions with several parts: more evidence in all, and at least this many chunks per part.
+    context_max_chunks_multipart: int = Field(default=12, ge=1)
+    context_min_chunks_per_part: int = Field(default=2, ge=0)
+    # Chunks per regulation, counting its copies from every source together.
+    context_max_chunks_per_regulation: int = Field(default=4, ge=1)
     # Chunks with the latest amended wording of articles (e.g. UU PPh Pasal 17 as restated
     # by UU HPP) added next to the older wording in the evidence, on top of the
     # CONTEXT_MAX_CHUNKS retrieved ones; 0 disables. CONTEXT_MAX_TOKENS still holds: above it
@@ -159,11 +204,48 @@ class Settings(BaseSettings):
     context_max_amendment_chunks: int = 4
     query_rewrite_mode: Literal["off", "followup", "always"] = "followup"
 
+    # --- Domain routing & query planning ---------------------------------------------
+    # A question asked without a domain goes to the domain whose words it uses
+    # (glossary.DOMAIN_HINTS) when that domain leads by at least this many words.
+    domain_routing_margin: int = Field(default=1, ge=1)
+    # On a tie, search the tied domains concurrently and keep the better result (sufficient
+    # evidence first). false: a tie goes to tax when both domains' words occur, else to finance.
+    domain_dual_retrieval: bool = True
+    # How a question is split into parts with their own searches (retrieval/planner.py):
+    # off       : no plan, the whole question is searched as one query
+    # heuristic : a deterministic plan from the glossary (no LLM call)
+    # auto      : one LLM call, skipped when the question names its regulation and article or
+    #             the glossary already maps every part to regulations (never for a follow-up:
+    #             the planner's standalone rewrite replaces the separate rewrite call)
+    # always    : one LLM call per question
+    # A planner model that fails, times out or is replaced by a fallback model is paused for
+    # rag.service.PLANNER_COOLDOWN_SECONDS (heuristic plans meanwhile).
+    query_planner_mode: Literal["off", "heuristic", "auto", "always"] = "auto"
+    # Empty = the cheapest configured chat model ("lite"/"nano", then "mini"/"haiku"/"small"/"flash").
+    query_planner_model: str | None = None
+    # A planner call that takes longer (or fails) falls back to the heuristic plan.
+    query_planner_timeout_seconds: float = Field(default=3.5, gt=0)
+    query_planner_max_parts: int = Field(default=3, ge=1)
+    query_planner_max_queries_per_part: int = Field(default=2, ge=1)
+    # Plans kept per process for repeated questions (0 = no cache).
+    query_planner_cache_size: int = Field(default=512, ge=0)
+
     # --- Answer policy ---------------------------------------------------------------
     # false: explicit no-answer when the indexed sources do not answer (no LLM call).
     # true : one more LLM call with a separate prompt: a general-knowledge answer labelled
     #        "Jawaban umum — belum diverifikasi ...", without citations.
     general_knowledge_fallback: bool = False
+    # Only with GENERAL_KNOWLEDGE_FALLBACK=true (no general knowledge at all otherwise): a cited
+    # answer may cover the parts of the question no evidence answers in a labelled
+    # general-knowledge section (answer mode "hybrid"); without it a gap is said to be missing.
+    answer_hybrid_mode: bool = True
+    # Only with ANSWER_HYBRID_MODE (and so GENERAL_KNOWLEDGE_FALLBACK): the model first states which
+    # evidence answers the question and which parts it leaves open (a hidden <relevansi> line),
+    # which decides grounded / hybrid / general on one stream.
+    answer_relevance_tag: bool = True
+    # Practical tax questions ("apakah ada pajaknya", an amount): short answer, taxes that apply,
+    # worked example, conditions, obligations and clarifying questions.
+    answer_practical_template: bool = True
 
     # --- Conversation memory ---------------------------------------------------------
     memory_recent_messages: int = 6
@@ -278,6 +360,8 @@ class Settings(BaseSettings):
         "reranker_model",
         "mrscraper_api_token",
         "summarizer_model",
+        "query_planner_model",
+        "lexeme_stats_path",
         mode="before",
     )
     @classmethod
@@ -348,6 +432,13 @@ class Settings(BaseSettings):
     @property
     def is_test(self) -> bool:
         return self.app_env == "test"
+
+    @property
+    def lexeme_stats_file(self) -> str:
+        """LEXEME_STATS_PATH, or lexeme_df.json next to STORAGE_DIR (inside Docker's persistent volume)."""
+        if self.lexeme_stats_path:
+            return self.lexeme_stats_path
+        return str(PurePath(self.storage_dir).parent / "lexeme_df.json")
 
 
 @lru_cache

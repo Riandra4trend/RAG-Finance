@@ -63,7 +63,7 @@ function asArray<T>(value: unknown): T[] {
   return Array.isArray(value) ? (value as T[]) : [];
 }
 
-const ANSWER_MODES: readonly AnswerMode[] = ["grounded", "general", "no_answer"];
+const ANSWER_MODES: readonly AnswerMode[] = ["grounded", "hybrid", "general", "no_answer"];
 
 function asAnswerMode(value: unknown): AnswerMode | null {
   return ANSWER_MODES.includes(value as AnswerMode) ? (value as AnswerMode) : null;

@@ -1,5 +1,6 @@
 import { documentLabel, splitCitationMarkers } from "@/lib/citations";
 import type { AssistantItem, ThreadItem } from "@/lib/chat-thread";
+import { normalizeMath } from "@/lib/math-text";
 import { regulationStatus } from "@/lib/status";
 import { officialHref } from "@/lib/url";
 import type { Citation } from "@/types/api";
@@ -43,7 +44,7 @@ export function formatSourceLine(citation: Citation): string {
  * live or stopped turns (and on some stored answers), so the markers themselves are scanned too.
  */
 export function formatAnswerForCopy(item: Pick<AssistantItem, "content" | "citations">): string {
-  const body = item.content.trim();
+  const body = normalizeMath(item.content.trim());
   const markers = markerNumbers(body);
   const cited = item.citations
     .filter((citation) => citation.cited || markers.has(citation.number))

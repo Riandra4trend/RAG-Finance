@@ -1,30 +1,76 @@
 "use client";
 
-import { Landmark, Receipt } from "lucide-react";
+import { Landmark, Receipt, Sparkles } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import type { DomainInfo } from "@/types/api";
 
-interface DomainSelectorProps {
+interface CommonProps {
   domains: DomainInfo[];
-  value: string;
-  onChange: (domain: string) => void;
   disabled?: boolean;
 }
 
-/** Finance / Keuangan vs Tax / Perpajakan, as a labelled radio group. */
-export function DomainSelector({ domains, value, onChange, disabled }: DomainSelectorProps) {
+/** A domain is always chosen (e.g. the resource search). */
+interface FixedDomainProps extends CommonProps {
+  allowAuto?: false;
+  value: string;
+  onChange: (domain: string) => void;
+}
+
+/** "Otomatis" (null) first: the server picks the domain from the question's words. */
+interface AutoDomainProps extends CommonProps {
+  allowAuto: true;
+  value: string | null;
+  onChange: (domain: string | null) => void;
+}
+
+type DomainSelectorProps = FixedDomainProps | AutoDomainProps;
+
+export const AUTO_DOMAIN_LABEL = "Otomatis";
+
+interface Choice {
+  key: string | null;
+  label: string;
+  description: string;
+  Icon: typeof Landmark;
+}
+
+/** Finance / Keuangan vs Tax / Perpajakan (optionally "Otomatis"), as a labelled radio group. */
+export function DomainSelector(props: DomainSelectorProps) {
+  const { domains, value, disabled } = props;
+  const choices: Choice[] = [
+    ...(props.allowAuto
+      ? [
+          {
+            key: null,
+            label: AUTO_DOMAIN_LABEL,
+            description: "Domain dipilih otomatis dari kata-kata pertanyaan; domain yang dipakai ditampilkan pada jawaban.",
+            Icon: Sparkles,
+          },
+        ]
+      : []),
+    ...domains.map((domain) => ({
+      key: domain.key,
+      label: domain.label,
+      description: domain.description,
+      Icon: domain.key === "tax" ? Receipt : Landmark,
+    })),
+  ];
+  const select = (key: string | null) => {
+    if (props.allowAuto) props.onChange(key);
+    else if (key !== null) props.onChange(key);
+  };
+
   return (
     <fieldset className="min-w-0" disabled={disabled}>
       <legend className="sr-only">Regulation domain to search</legend>
       <div className="inline-flex max-w-full rounded-md border bg-muted/60 p-0.5">
-        {domains.map((domain) => {
-          const Icon = domain.key === "tax" ? Receipt : Landmark;
-          const checked = domain.key === value;
+        {choices.map(({ key, label, description, Icon }) => {
+          const checked = key === value;
           return (
             <label
-              key={domain.key}
-              title={domain.description}
+              key={key ?? "auto"}
+              title={description}
               className={cn(
                 "relative flex min-w-0 cursor-pointer items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
                 checked ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
@@ -34,13 +80,13 @@ export function DomainSelector({ domains, value, onChange, disabled }: DomainSel
               <input
                 type="radio"
                 name="chat-domain"
-                value={domain.key}
+                value={key ?? ""}
                 checked={checked}
-                onChange={() => onChange(domain.key)}
+                onChange={() => select(key)}
                 className="sr-only"
               />
               <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">{domain.label}</span>
+              <span className="truncate">{label}</span>
             </label>
           );
         })}

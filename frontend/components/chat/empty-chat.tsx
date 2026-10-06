@@ -6,12 +6,30 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { DomainInfo } from "@/types/api";
 
 interface EmptyChatProps {
+  /** The chosen domain; undefined with "Otomatis". */
   domain: DomainInfo | undefined;
+  domains: DomainInfo[];
   loading: boolean;
   onPick: (question: string) => void;
 }
 
-export function EmptyChat({ domain, loading, onPick }: EmptyChatProps) {
+const MIXED_SUGGESTIONS = 4;
+
+/** Suggestions of every domain, taken in turns (for "Otomatis"). */
+function mixedSuggestions(domains: DomainInfo[]): string[] {
+  const questions: string[] = [];
+  const longest = Math.max(0, ...domains.map((item) => item.suggested_questions.length));
+  for (let index = 0; index < longest && questions.length < MIXED_SUGGESTIONS; index += 1) {
+    for (const item of domains) {
+      const question = item.suggested_questions[index];
+      if (question && questions.length < MIXED_SUGGESTIONS) questions.push(question);
+    }
+  }
+  return questions;
+}
+
+export function EmptyChat({ domain, domains, loading, onPick }: EmptyChatProps) {
+  const suggestions = domain ? domain.suggested_questions : mixedSuggestions(domains);
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 py-10 sm:py-16">
       <div className="space-y-3">
@@ -38,9 +56,9 @@ export function EmptyChat({ domain, loading, onPick }: EmptyChatProps) {
               <Skeleton key={index} className="h-16" />
             ))}
           </div>
-        ) : domain && domain.suggested_questions.length > 0 ? (
+        ) : suggestions.length > 0 ? (
           <ul className="grid gap-2 sm:grid-cols-2">
-            {domain.suggested_questions.map((question) => (
+            {suggestions.map((question) => (
               <li key={question}>
                 <button
                   type="button"
@@ -57,7 +75,9 @@ export function EmptyChat({ domain, loading, onPick }: EmptyChatProps) {
             ))}
           </ul>
         ) : (
-          <p className="text-sm text-muted-foreground">No suggested questions are configured for this domain.</p>
+          <p className="text-sm text-muted-foreground">
+            {domain ? "No suggested questions are configured for this domain." : "No suggested questions are configured."}
+          </p>
         )}
       </section>
     </div>

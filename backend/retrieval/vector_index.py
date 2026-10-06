@@ -7,6 +7,13 @@ migration, no downtime) and lets queries use the matching index via the same cas
 
 pgvector limits HNSW to 2,000 dimensions for ``vector`` and 4,000 for ``halfvec``;
 beyond that, search falls back to an exact (sequential) scan.
+
+Recall under metadata filters: one index per model covers every domain, so a domain-filtered
+search depends on pgvector's iterative scans (0.8+) to walk past the other domains' rows;
+``search.vector_search`` raises ``hnsw.ef_search``, over-fetches and re-sorts exactly. If
+recall@40 against an exact scan still stays below about 0.9 with that, the next steps are one
+partial index per (model_key, domain), which needs a ``domain`` column on ``chunk_embeddings``,
+or rebuilding the index ``WITH (m = 32, ef_construction = 200)`` (about twice the size).
 """
 
 import hashlib
@@ -20,6 +27,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.db.models import EmbeddingModelRecord, utcnow
 
 _SAFE_KEY = re.compile(r"^[A-Za-z0-9_.:/@+-]{1,255}$")
+
+# pgvector accepts hnsw.ef_search from 1 to 1000.
+HNSW_MAX_EF_SEARCH = 1000
+# A filtered iterative scan stops after visiting this many tuples (pgvector's default: 20,000).
+HNSW_MAX_SCAN_TUPLES = 50_000
+
+# Whether the server's pgvector has iterative scans; checked once per process (one server).
+_iterative_scans: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -86,6 +101,26 @@ async def ensure_vector_index(
         set_={"last_used_at": utcnow(), "index_type": spec.index_type},
     )
     await session.execute(statement)
+
+
+async def iterative_scan_supported(session: AsyncSession) -> bool:
+    """Whether pgvector has iterative index scans (0.8+: ``hnsw.iterative_scan`` and
+    ``hnsw.max_scan_tuples``). Setting either on an older version fails once its library is
+    loaded, so they are only set when this is true."""
+    global _iterative_scans
+    if _iterative_scans is None:
+        # Parsing the vector literal loads pgvector's library in this backend, which defines its
+        # settings; current_setting(..., true) is NULL for a setting that does not exist.
+        row = (
+            await session.execute(
+                text(
+                    "SELECT CAST('[0]' AS vector) IS NOT NULL AS loaded, "
+                    "current_setting('hnsw.iterative_scan', true) AS iterative_scan"
+                )
+            )
+        ).one()
+        _iterative_scans = row.iterative_scan is not None
+    return _iterative_scans
 
 
 def format_vector(values: list[float]) -> str:
