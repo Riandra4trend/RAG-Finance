@@ -6,6 +6,7 @@ import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 
 import { CitationChip } from "@/components/chat/citation-chip";
+import { normalizeMath } from "@/lib/math-text";
 import { CITATION_HREF_PREFIX, remarkCitations } from "@/lib/remark-citations";
 import { safeExternalUrl } from "@/lib/url";
 import type { Citation } from "@/types/api";
@@ -40,6 +41,8 @@ export const AnswerMarkdown = memo(function AnswerMarkdown({
 }: AnswerMarkdownProps) {
   const byNumber = useMemo(() => new Map(citations.map((citation) => [citation.number, citation])), [citations]);
   const numbers = useMemo(() => new Set(byNumber.keys()), [byNumber]);
+  // LaTeX math is not typeset: show it as readable text ("5% × Rp60.000.000").
+  const markdown = useMemo(() => normalizeMath(content), [content]);
 
   const components = useMemo<Components>(
     () => ({
@@ -66,7 +69,7 @@ export const AnswerMarkdown = memo(function AnswerMarkdown({
         rehypePlugins={[rehypeHighlight]}
         components={components}
       >
-        {content}
+        {markdown}
       </ReactMarkdown>
     </div>
   );

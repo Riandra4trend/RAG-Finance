@@ -7,6 +7,7 @@ import {
   getConfig,
   getFacets,
   getJob,
+  getLlmSettings,
   getLog,
   getMe,
   getResource,
@@ -41,6 +42,7 @@ export const queryKeys = {
   ingestionErrors: (jobId: string | undefined, limit = 100) => ["admin", "errors", jobId ?? "all", limit] as const,
   logs: (params: unknown) => ["admin", "logs", params] as const,
   log: (id: string) => ["admin", "log", id] as const,
+  llmSettings: ["settings", "llm"] as const,
 };
 
 export function useConfig() {
@@ -148,6 +150,19 @@ export function useLog(id: string) {
     queryKey: queryKeys.log(id),
     queryFn: id ? ({ signal }) => getLog(id, signal) : skipToken,
   });
+}
+
+/** LLM providers, API keys and model preferences (admin only). */
+export function useLlmSettings() {
+  return useQuery({ queryKey: queryKeys.llmSettings, queryFn: ({ signal }) => getLlmSettings(signal) });
+}
+
+/** Refresh the LLM settings and the app config, whose `model_options` feed the chat model selector. */
+export async function invalidateLlmQueries(client: QueryClient): Promise<void> {
+  await Promise.all([
+    client.invalidateQueries({ queryKey: queryKeys.llmSettings }),
+    client.invalidateQueries({ queryKey: queryKeys.config }),
+  ]);
 }
 
 /** Refresh everything that depends on the indexed corpus, e.g. after an ingestion job ends. */

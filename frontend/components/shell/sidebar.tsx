@@ -1,6 +1,16 @@
 "use client";
 
-import { Activity, Bug, FileSearch, Gauge, Library, MessageSquarePlus, MessagesSquare, Scale } from "lucide-react";
+import {
+  Activity,
+  Bug,
+  FileSearch,
+  Gauge,
+  Library,
+  MessageSquarePlus,
+  MessagesSquare,
+  Scale,
+  Settings,
+} from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ComponentType } from "react";
@@ -30,6 +40,7 @@ const ADMIN_NAV: NavItem[] = [
   { href: "/admin", label: "Admin dashboard", icon: Gauge, match: (p) => p === "/admin" },
   { href: "/admin/logs", label: "Retrieval logs", icon: Activity, match: (p) => p.startsWith("/admin/logs") },
   { href: "/admin/debug", label: "Retrieval debug", icon: Bug, match: (p) => p.startsWith("/admin/debug") },
+  { href: "/settings", label: "Settings", icon: Settings, match: (p) => p.startsWith("/settings") },
 ];
 
 function NavLinks({ items, onNavigate }: { items: NavItem[]; onNavigate?: () => void }) {

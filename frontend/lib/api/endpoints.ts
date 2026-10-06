@@ -11,11 +11,18 @@ import type {
   ConversationUpdate,
   DebugRetrieveRequest,
   DebugRetrieveResponse,
+  DiscoverRequest,
+  DiscoverResult,
   FeedbackRequest,
   IngestionError,
   IngestionRequest,
   Job,
   JobDetail,
+  LlmConnection,
+  LlmConnectionCreate,
+  LlmConnectionUpdate,
+  LlmPreferences,
+  LlmSettings,
   LogDetail,
   LogPage,
   LoginRequest,
@@ -79,10 +86,13 @@ export const resourceFileUrl = (id: string, index = 0) =>
   apiUrl(`/resources/${encodeURIComponent(id)}/file`, { index });
 export const listSources = (signal?: AbortSignal) => apiRequest<SourceInfo[]>("/sources", { signal });
 
-/** Backend limits: q 1..500 characters, limit ≤ 50, domain finance|tax. Each call embeds the query (quota). */
+/**
+ * Backend limits: q 1..500 characters, limit ≤ 50, domain finance|tax (omit it to let the query's words
+ * choose; `SearchResponse.domain` names the one searched). Each call embeds the query (quota).
+ */
 export interface SearchQuery {
   q: string;
-  domain: string;
+  domain?: string;
   source?: string[];
   document_type?: string[];
   status?: string[];
@@ -131,9 +141,26 @@ export const getLog = (id: string, signal?: AbortSignal) =>
 export const debugRetrieve = (body: DebugRetrieveRequest) =>
   apiRequest<DebugRetrieveResponse>("/admin/debug/retrieve", { method: "POST", json: body });
 
+/** LLM providers & API keys (admin). Keys are write-only: responses carry only `key_hint`. */
+export const getLlmSettings = (signal?: AbortSignal) => apiRequest<LlmSettings>("/settings/llm", { signal });
+export const createLlmConnection = (body: LlmConnectionCreate) =>
+  apiRequest<LlmConnection>("/settings/llm/connections", { method: "POST", json: body });
+/** Omit `api_key` to keep the stored key. */
+export const updateLlmConnection = (id: string, body: LlmConnectionUpdate) =>
+  apiRequest<LlmConnection>(`/settings/llm/connections/${encodeURIComponent(id)}`, { method: "PATCH", json: body });
+export const deleteLlmConnection = (id: string) =>
+  apiRequest<void>(`/settings/llm/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
+/** Tests a key and lists the provider's chat models; can take ~20 s. */
+export const discoverLlmModels = (body: DiscoverRequest) =>
+  apiRequest<DiscoverResult>("/settings/llm/discover", { method: "POST", json: body });
+/** Qualified model ids; unknown ids → 422. */
+export const updateLlmPreferences = (body: LlmPreferences) =>
+  apiRequest<LlmSettings>("/settings/llm/preferences", { method: "PUT", json: body });
+
 const STREAM_EVENTS = new Set<ChatStreamEvent["event"]>([
   "conversation",
   "status",
+  "domain",
   "analysis",
   "sources",
   "answer_mode",
