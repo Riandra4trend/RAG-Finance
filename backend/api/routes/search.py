@@ -9,6 +9,7 @@ from backend.core.errors import AppError
 from backend.domains import DOMAINS
 from backend.ingestion import status as st
 from backend.rag.citations import open_url
+from backend.rag.service import quota_free_mode
 from backend.retrieval.query_understanding import analyze_query
 from backend.retrieval.types import RetrievalFilters
 from backend.schemas.api import SearchHit, SearchResponse, SearchResultDocument
@@ -19,7 +20,7 @@ router = APIRouter(tags=["search"])
 @router.get("/search", response_model=SearchResponse)
 async def search(
     q: str = Query(min_length=1, max_length=500),
-    domain: str = "finance",
+    domain: str | None = None,
     source: list[str] | None = Query(default=None),
     document_type: list[str] | None = Query(default=None),
     status: list[str] | None = Query(default=None),
@@ -27,18 +28,20 @@ async def search(
     _user: CurrentUser = Depends(get_current_user),
     container: Container = Depends(get_container),
 ) -> SearchResponse:
-    """Hybrid resource search (no LLM): documents ranked by their best matching passages."""
-    if domain not in DOMAINS:
+    """Hybrid resource search (no LLM): documents ranked by their best matching passages.
+
+    Without ``domain`` the query's words choose it, as in the chat (the response names it)."""
+    if domain is not None and domain not in DOMAINS:
         raise AppError(f"Unknown knowledge domain '{domain}'.", code="invalid_domain", status_code=422)
     started = time.perf_counter()
-    analysis = analyze_query(q, domain=domain)
-    result = await container.retrieval.retrieve(
-        analysis,
-        filters=RetrievalFilters(
-            domain=domain, sources=source or [], document_types=document_type or [], statuses=status or []
-        ),
+    result = await container.retrieval.retrieve_question(
+        q,
+        requested_domain=domain,
+        filters=RetrievalFilters(sources=source or [], document_types=document_type or [], statuses=status or []),
+        planner_mode=quota_free_mode(container.settings.query_planner_mode),  # search never calls an LLM
         use_reranker=False,
     )
+    analysis = result.analysis or analyze_query(q, domain=result.domain_used)
     grouped: dict = {}
     for candidate in result.candidates:
         # The same regulation can come from several official sources; show it once.
@@ -80,7 +83,7 @@ async def search(
             )
     return SearchResponse(
         query=q,
-        domain=domain,
+        domain=result.domain_used,
         analysis=analysis.to_dict(),
         results=list(grouped.values()),
         total_candidates=len(result.candidates),
