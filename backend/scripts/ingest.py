@@ -53,12 +53,14 @@ async def main() -> None:
         settings = settings.model_copy(update={"embedding_daily_quota_action": "wait"})
     configure_logging(settings.log_level)
     database = get_database()
+    llm = OpenRouterClient(settings, database=database)
+    await llm.catalog()  # the keys added in Settings (LLM summaries use them)
     service = IngestionService(
         settings=settings,
         database=database,
         storage=FileStorage(settings.storage_dir),
         embedder=create_embedder(settings),
-        llm_client=OpenRouterClient(settings),
+        llm_client=llm,
     )
     await service.mark_interrupted_jobs()
     params = {

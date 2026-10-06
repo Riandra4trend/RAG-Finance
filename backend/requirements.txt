@@ -18,3 +18,8 @@ python-docx>=1.1
 python-multipart>=0.0.9
 # Optional Mrscraper MCP fetch transport for hard-to-reach sources
 mcp>=1.2
+# LLM providers added in Settings: Anthropic SDK, and encryption of their stored API keys
+anthropic>=1.9,<2
+cryptography>=42
+# Indonesian Snowball stemmer (the Postgres 'indonesian' algorithm) for query understanding
+snowballstemmer>=2.2

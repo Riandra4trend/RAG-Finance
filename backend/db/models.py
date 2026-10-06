@@ -466,3 +466,39 @@ class IngestionError(Base):
     url: Mapped[str | None] = mapped_column(Text)
     details: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     created_at: Mapped[datetime] = _created_at()
+
+
+class LlmConnection(Base):
+    """An LLM provider API key added in Settings (keys from .env are not stored here).
+
+    The key is encrypted with a key derived from SECRET_KEY (backend/llm/crypto.py) and is
+    never returned by the API; ``key_hint`` keeps its last characters for display.
+    """
+
+    __tablename__ = "llm_connections"
+    __table_args__ = (Index("ix_llm_connections_provider", "provider", "priority"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    label: Mapped[str | None] = mapped_column(String(120))
+    base_url: Mapped[str | None] = mapped_column(String(512))
+    api_key_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    key_hint: Mapped[str | None] = mapped_column(String(16))
+    models: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="unverified")
+    status_message: Mapped[str | None] = mapped_column(Text)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = _updated_at()
+
+
+class AppSetting(Base):
+    """Small key/value settings changed at run time (e.g. the default chat model)."""
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    updated_at: Mapped[datetime] = _updated_at()

@@ -1,45 +1,132 @@
+"""The LLM router: chat completions (streaming and non-streaming) over every configured provider.
+
+Models come only from the API keys added in Settings (backend/llm/connections.py); keys in
+.env are not used for chat. A request walks a chain of
+attempts - every key of the requested model in priority order, then every key of each fallback
+model - moving on when a key is rejected, out of quota, overloaded or silent. A stream that has
+already produced text is never retried.
+"""
+
 import asyncio
 import json
 import logging
 import random
+import time
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import Any
 
 import httpx
 
 from backend.config.settings import Settings, get_settings
-from backend.llm.exceptions import LlmAuthenticationError, LlmProviderError
+from backend.db.session import Database
+from backend.llm import anthropic_chat
+from backend.llm.connections import (
+    Catalog,
+    Endpoint,
+    ModelOption,
+    build_catalog,
+    record_status,
+)
+from backend.llm.exceptions import AttemptFailed, LlmAuthenticationError, LlmError, LlmProviderError, UnknownModelError
+from backend.llm.providers import PROVIDERS, split_model_id
 from backend.models.llm import ChatMessage, LlmResponse, LlmStreamChunk, LlmUsage
 
 logger = logging.getLogger(__name__)
 
 # Rate limits and overload ("model is experiencing high demand") are usually brief.
-RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+RETRYABLE_STATUS = {429, 500, 502, 503, 504, 529}
+AUTH_STATUS = {401, 403}
 RETRY_ATTEMPTS = 4
-# With LLM_FALLBACK_MODELS, an overloaded model gets this many attempts before the next model
-# is tried; a quota error (429) moves on at once, since every model has its own quota.
+# With more than one attempt in the chain, an overloaded endpoint gets this many attempts
+# before the next one is tried; a quota or key error moves on at once.
 FALLBACK_AFTER_ATTEMPTS = 2
+# Keys added in Settings are re-read at most this often (and at once after a change there).
+CATALOG_TTL_SECONDS = 30.0
 
 
 class OpenRouterClient:
-    """Chat-completions client (streaming and non-streaming) for OpenRouter, or for
-    Gemini's OpenAI-compatible endpoint when only ``GEMINI_API_KEY`` is set."""
+    """Routes chat requests to the configured LLM providers (see the module docstring)."""
 
     def __init__(
         self,
         settings: Settings | None = None,
         *,
+        database: Database | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.settings = settings or get_settings()
-        self.provider = self.settings.llm_provider
-        self.provider_name = "Gemini" if self.provider == "gemini" else "OpenRouter"
-        self.base_url = str(self.settings.llm_base_url).rstrip("/")
+        self._database = database
         self._transport = transport
+        self._catalog: Catalog | None = None
+        self._loaded_at = 0.0
+
+    # -- catalog ----------------------------------------------------------------------------
 
     @property
     def is_configured(self) -> bool:
-        return self.settings.llm_api_key is not None
+        return self._catalog is not None and bool(self._catalog.endpoints)
+
+    async def catalog(self) -> Catalog:
+        if self._catalog is None or time.monotonic() - self._loaded_at > CATALOG_TTL_SECONDS:
+            try:
+                catalog = await build_catalog(self.settings, self._database)
+            except Exception:  # the database is down: no keys until it is back
+                logger.warning("llm_catalog_unavailable", exc_info=True)
+                catalog = await build_catalog(self.settings, None)
+            self._catalog, self._loaded_at = catalog, time.monotonic()
+        return self._catalog
+
+    def invalidate(self) -> None:
+        """Reload the catalog on next use (after keys or preferences changed in Settings).
+
+        The stale catalog still answers ``is_configured`` until then."""
+        self._loaded_at = float("-inf")
+
+    async def model_options(self) -> list[ModelOption]:
+        return list((await self.catalog()).options)
+
+    async def default_model(self) -> str | None:
+        return (await self.catalog()).default_model
+
+    async def resolve_model(self, requested: str | None) -> str | None:
+        """The qualified id of a selectable model (or the default); UnknownModelError otherwise."""
+        catalog = await self.catalog()
+        if not requested:
+            return catalog.default_model
+        resolved = catalog.resolve(requested)
+        if resolved is None:
+            raise UnknownModelError(f"Model '{requested}' is not enabled.")
+        return resolved
+
+    async def _chain(self, model: str | None) -> list[tuple[Endpoint, str]]:
+        catalog = await self.catalog()
+        requested = model or catalog.default_model
+        if not catalog.endpoints or not requested:
+            raise LlmAuthenticationError(
+                "No LLM API key is configured. Add one in Settings."
+            )
+        resolved = catalog.resolve(requested)
+        if resolved is not None:
+            return catalog.chain(resolved)
+        # A model that is not offered in the picker (e.g. SUMMARIZER_MODEL): its provider's keys
+        # (the default model's provider for a bare name), then the fallback models.
+        provider, name = split_model_id(requested)
+        if provider is None and catalog.default_model:
+            provider = split_model_id(catalog.default_model)[0]
+        endpoints = next(
+            (catalog.endpoints[option.id] for option in catalog.options if option.provider == provider), []
+        )
+        attempts = [(endpoint, name) for endpoint in endpoints]
+        for fallback in catalog.fallback_models:
+            attempts.extend(
+                (endpoint, split_model_id(fallback)[1]) for endpoint in catalog.endpoints.get(fallback, [])
+            )
+        if not attempts:
+            raise UnknownModelError(f"Model '{requested}' is not enabled.")
+        return attempts
+
+    # -- chat ---------------------------------------------------------------------------------
 
     async def complete_chat(
         self,
@@ -50,64 +137,47 @@ class OpenRouterClient:
         model: str | None = None,
         response_format: dict[str, Any] | None = None,
     ) -> LlmResponse:
-        payload = self._build_payload(
-            messages,
-            stream=False,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            model=model,
-        )
-        if response_format:
-            payload["response_format"] = response_format
-        logger.info(
-            "openrouter_request_started",
-            extra={"model": payload["model"], "stream": False, "message_count": len(messages)},
-        )
-        async with httpx.AsyncClient(
-            headers=self._headers(),
-            timeout=httpx.Timeout(self.settings.request_timeout_seconds),
-            transport=self._transport,
-        ) as client:
-            models = self._model_chain(payload["model"])
-            for index, current in enumerate(models):
-                payload["model"] = current
-                step = "stop"
-                for attempt in range(1, RETRY_ATTEMPTS + 1):
-                    try:
-                        response = await client.post(f"{self.base_url}/chat/completions", json=payload)
-                    except httpx.HTTPError as exc:
-                        raise LlmProviderError(f"Could not reach {self.provider_name}: {exc}") from exc
-                    step = self._next_step(response.status_code, attempt, has_next_model=index < len(models) - 1)
-                    if step != "retry":
+        if not messages:
+            raise ValueError("At least one chat message is required.")
+        chain = await self._chain(model)
+        for index, (endpoint, name) in enumerate(chain):
+            has_next = index < len(chain) - 1
+            for attempt in range(1, RETRY_ATTEMPTS + 1):
+                logger.info(
+                    "openrouter_request_started",
+                    extra={"model": name, "provider": endpoint.provider, "stream": False, "message_count": len(messages)},
+                )
+                try:
+                    if PROVIDERS[endpoint.provider].protocol == "anthropic":
+                        response = await anthropic_chat.complete(
+                            self._anthropic_client(endpoint, streaming=False), name, messages,
+                            max_tokens=self._output_limit(endpoint, max_tokens),
+                        )
+                    else:
+                        response = await self._openai_complete(
+                            endpoint, name, messages, temperature, max_tokens, response_format
+                        )
+                except AttemptFailed as failure:
+                    await self._note_failure(endpoint, failure)
+                    step = self._next_step(failure.status, attempt, has_next_model=has_next)
+                    if step == "retry":
+                        await self._wait_before_retry(attempt, failure.status)
+                        continue
+                    if step == "fallback":
+                        self._log_fallback(endpoint, name, chain[index + 1], failure.status)
                         break
-                    await self._wait_before_retry(attempt, response.status_code)
-                if step != "fallback":
-                    break
-                self._log_fallback(current, models[index + 1], response.status_code)
-
-        if response.status_code >= 400:
-            self._raise_provider_error(response)
-
-        data = response.json()
-        choice = self._first_choice(data)
-        if choice is None:
-            raise LlmProviderError(f"{self.provider_name} response did not include choices.")
-        message = choice.get("message") or {}
-        usage = self._parse_usage(data.get("usage"))
-        logger.info(
-            "openrouter_request_completed",
-            extra={
-                "model": data.get("model", payload["model"]),
-                "finish_reason": choice.get("finish_reason"),
-                "usage": usage.model_dump() if usage else None,
-            },
-        )
-        return LlmResponse(
-            content=message.get("content") or "",
-            model=data.get("model", payload["model"]),
-            finish_reason=choice.get("finish_reason"),
-            usage=usage,
-        )
+                    raise failure.error from None
+                logger.info(
+                    "openrouter_request_completed",
+                    extra={
+                        "model": response.model,
+                        "provider": endpoint.provider,
+                        "finish_reason": response.finish_reason,
+                        "usage": response.usage.model_dump() if response.usage else None,
+                    },
+                )
+                return response
+        raise LlmProviderError("No LLM endpoint answered.")  # pragma: no cover - the last step raises
 
     async def stream_chat(
         self,
@@ -117,158 +187,203 @@ class OpenRouterClient:
         max_tokens: int | None = None,
         model: str | None = None,
     ) -> AsyncIterator[LlmStreamChunk]:
-        payload = self._build_payload(
-            messages,
-            stream=True,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            model=model,
+        if not messages:
+            raise ValueError("At least one chat message is required.")
+        chain = await self._chain(model)
+        # Retried (or moved on) only before the first chunk: an error status, a dropped
+        # connection, a model that sends nothing within LLM_FIRST_TOKEN_TIMEOUT_SECONDS, or a
+        # stream that ends without a word. A stream that already produced text is not.
+        for index, (endpoint, name) in enumerate(chain):
+            has_next = index < len(chain) - 1
+            for attempt in range(1, RETRY_ATTEMPTS + 1):
+                logger.info(
+                    "openrouter_stream_started",
+                    extra={"model": name, "provider": endpoint.provider, "stream": True, "message_count": len(messages)},
+                )
+                try:
+                    if PROVIDERS[endpoint.provider].protocol == "anthropic":
+                        chunks = anthropic_chat.stream(
+                            self._anthropic_client(endpoint, streaming=True), name, messages,
+                            max_tokens=self._output_limit(endpoint, max_tokens),
+                            first_token_timeout=self.settings.llm_first_token_timeout_seconds or None,
+                        )
+                    else:
+                        chunks = self._openai_stream(endpoint, name, messages, temperature, max_tokens)
+                    async with aclosing(chunks):
+                        async for chunk in chunks:
+                            yield chunk
+                except AttemptFailed as failure:
+                    await self._note_failure(endpoint, failure)
+                    step = self._next_step(failure.status, attempt, has_next_model=has_next)
+                    if step == "retry":
+                        await self._wait_before_retry(attempt, failure.status)
+                        continue
+                    if step == "fallback":
+                        self._log_fallback(endpoint, name, chain[index + 1], failure.status)
+                        break
+                    raise failure.error from None
+                return
+
+    # -- OpenAI-compatible providers --------------------------------------------------------
+
+    async def _openai_complete(
+        self,
+        endpoint: Endpoint,
+        model: str,
+        messages: list[ChatMessage],
+        temperature: float | None,
+        max_tokens: int | None,
+        response_format: dict[str, Any] | None,
+    ) -> LlmResponse:
+        payload = self._build_payload(endpoint, model, messages, stream=False, temperature=temperature, max_tokens=max_tokens)
+        if response_format:
+            payload["response_format"] = response_format
+        async with httpx.AsyncClient(
+            headers=self._headers(endpoint),
+            timeout=httpx.Timeout(self.settings.request_timeout_seconds),
+            transport=self._transport,
+        ) as client:
+            try:
+                response = await client.post(f"{endpoint.base_url}/chat/completions", json=payload)
+            except httpx.HTTPError as exc:  # no answer (timeout, dropped connection)
+                raise AttemptFailed(None, LlmProviderError(f"Could not reach {self._name(endpoint)}: {exc}")) from exc
+        if response.status_code >= 400:
+            raise AttemptFailed(self._status(response), self._provider_error(endpoint, response))
+        data = response.json()
+        choice = self._first_choice(data)
+        if choice is None:
+            raise LlmProviderError(f"{self._name(endpoint)} response did not include choices.")
+        message = choice.get("message") or {}
+        return LlmResponse(
+            content=message.get("content") or "",
+            model=data.get("model", model),
+            finish_reason=choice.get("finish_reason"),
+            usage=self._parse_usage(data.get("usage")),
         )
-        logger.info(
-            "openrouter_stream_started",
-            extra={"model": payload["model"], "stream": True, "message_count": len(messages)},
-        )
+
+    async def _openai_stream(
+        self,
+        endpoint: Endpoint,
+        model: str,
+        messages: list[ChatMessage],
+        temperature: float | None,
+        max_tokens: int | None,
+    ) -> AsyncIterator[LlmStreamChunk]:
+        payload = self._build_payload(endpoint, model, messages, stream=True, temperature=temperature, max_tokens=max_tokens)
         timeout = httpx.Timeout(
             connect=20.0,
             read=self.settings.llm_stream_idle_timeout_seconds,
             write=30.0,
             pool=20.0,
         )
+        first_token_timeout = self.settings.llm_first_token_timeout_seconds or None
         # Logged at the end: tells an early stop by the model ("length", "content_filter", no
         # finish_reason at all) apart from a usage-parsing problem.
         finish_reason: str | None = None
         saw_done = False
         raw_usage: Any = None
-        async with httpx.AsyncClient(
-            headers=self._headers(), timeout=timeout, transport=self._transport
-        ) as client:
+        yielded = False
+        async with httpx.AsyncClient(headers=self._headers(endpoint), timeout=timeout, transport=self._transport) as client:
             try:
-                # Retried (or moved to a fallback model) only before the first chunk; a stream
-                # that already produced text is not.
-                models = self._model_chain(payload["model"])
-                streamed = False
-                for index, current in enumerate(models):
-                    payload["model"] = current
-                    for attempt in range(1, RETRY_ATTEMPTS + 1):
-                        async with client.stream(
-                            "POST", f"{self.base_url}/chat/completions", json=payload
-                        ) as response:
-                            if response.status_code >= 400:
-                                await response.aread()
-                                step = self._next_step(
-                                    response.status_code, attempt, has_next_model=index < len(models) - 1
-                                )
-                                if step == "retry":
-                                    await self._wait_before_retry(attempt, response.status_code)
-                                    continue
-                                if step == "fallback":
-                                    self._log_fallback(current, models[index + 1], response.status_code)
-                                    break
-                                self._raise_provider_error(response)
-                            async for line in response.aiter_lines():
-                                chunk = self._parse_stream_line(line)
-                                if chunk is None:
-                                    continue
-                                chunk.model = chunk.model or current
-                                finish_reason = chunk.finish_reason or finish_reason
-                                if chunk.raw and chunk.raw.get("usage") is not None:
-                                    raw_usage = chunk.raw["usage"]
-                                yield chunk
-                                if chunk.is_done:
-                                    saw_done = True
-                                    break
-                            streamed = True
+                async with client.stream("POST", f"{endpoint.base_url}/chat/completions", json=payload) as response:
+                    if response.status_code >= 400:
+                        await response.aread()
+                        status = self._status(response)
+                        error = self._provider_error(endpoint, response)
+                        if status not in RETRYABLE_STATUS and status not in AUTH_STATUS:
+                            raise error
+                        raise AttemptFailed(status, error)
+                    lines = response.aiter_lines()
+                    waiting = True
+                    while True:
+                        try:
+                            if waiting and first_token_timeout:
+                                line = await asyncio.wait_for(anext(lines), first_token_timeout)
+                            else:
+                                line = await anext(lines)
+                        except StopAsyncIteration:
                             break
-                    if streamed:
-                        break
-            except httpx.HTTPError as exc:
-                raise LlmProviderError(f"{self.provider_name} stream interrupted: {exc}") from exc
+                        waiting = False
+                        chunk = self._parse_stream_line(endpoint, line)
+                        if chunk is None:
+                            continue
+                        chunk.model = chunk.model or model
+                        finish_reason = chunk.finish_reason or finish_reason
+                        if chunk.raw and chunk.raw.get("usage") is not None:
+                            raw_usage = chunk.raw["usage"]
+                        yielded = True
+                        yield chunk
+                        if chunk.is_done:
+                            saw_done = True
+                            break
+            except (httpx.HTTPError, asyncio.TimeoutError) as exc:
+                if yielded:
+                    raise LlmProviderError(f"{self._name(endpoint)} stream interrupted: {exc}") from exc
+                reason = f"{type(exc).__name__}: {exc}" if str(exc) else "no output in time"
+                raise AttemptFailed(None, LlmProviderError(f"{self._name(endpoint)} did not answer ({reason}).")) from exc
         if finish_reason is None and not saw_done:
             # An overloaded model sometimes closes the stream mid-answer: never pass that
             # off as a complete answer.
-            raise LlmProviderError(f"{self.provider_name} stream ended before the answer was complete.")
-
+            error = LlmProviderError(f"{self._name(endpoint)} stream ended before the answer was complete.")
+            if not yielded:
+                raise AttemptFailed(None, error)
+            raise error
         logger.info(
             "openrouter_stream_completed",
-            extra={"model": payload["model"], "finish_reason": finish_reason, "usage": raw_usage},
+            extra={"model": model, "provider": endpoint.provider, "finish_reason": finish_reason, "usage": raw_usage},
         )
-
-    def _model_chain(self, model: str) -> list[str]:
-        """The requested model, then LLM_FALLBACK_MODELS in order (without repeats)."""
-        return list(dict.fromkeys([model, *self.settings.llm_fallback_models]))
-
-    @staticmethod
-    def _next_step(status_code: int, attempt: int, *, has_next_model: bool) -> str:
-        """After a response: 'retry' the same model, 'fallback' to the next one, or 'stop'."""
-        if status_code not in RETRYABLE_STATUS:
-            return "stop"
-        if has_next_model and (status_code == 429 or attempt >= FALLBACK_AFTER_ATTEMPTS):
-            return "fallback"
-        return "retry" if attempt < RETRY_ATTEMPTS else "stop"
-
-    def _log_fallback(self, model: str, fallback: str, status_code: int) -> None:
-        logger.warning(
-            "llm_model_fallback",
-            extra={"provider": self.provider, "model": model, "fallback": fallback, "status_code": status_code},
-        )
-
-    async def _wait_before_retry(self, attempt: int, status_code: int) -> None:
-        delay = 2 ** (attempt - 1) + random.uniform(0, 0.5)
-        logger.warning(
-            "llm_request_retry",
-            extra={"provider": self.provider, "status_code": status_code, "attempt": attempt, "delay_seconds": delay},
-        )
-        await asyncio.sleep(delay)
 
     def _build_payload(
         self,
+        endpoint: Endpoint,
+        model: str,
         messages: list[ChatMessage],
         *,
         stream: bool,
         temperature: float | None,
         max_tokens: int | None,
-        model: str | None,
     ) -> dict[str, Any]:
-        if not messages:
-            raise ValueError("At least one chat message is required.")
+        spec = PROVIDERS[endpoint.provider]
         payload: dict[str, Any] = {
-            "model": model or self.settings.llm_default_model,
+            "model": model,
             "messages": [message.model_dump() for message in messages],
-            "max_tokens": max_tokens or self.settings.llm_max_output_tokens,
+            spec.max_tokens_field: self._output_limit(endpoint, max_tokens),
             "stream": stream,
         }
-        if self.provider == "gemini":
-            # Google recommends the default temperature for Gemini 3+ (lower values can loop),
-            # and thinking tokens are part of the output budget.
-            payload["max_tokens"] += self.settings.gemini_thinking_tokens
-            if self.settings.gemini_reasoning_effort:
-                payload["reasoning_effort"] = self.settings.gemini_reasoning_effort
-            if stream:
-                payload["stream_options"] = {"include_usage": True}
-        else:
+        if spec.send_temperature:
             payload["temperature"] = self.settings.llm_temperature if temperature is None else temperature
+        if endpoint.provider == "gemini" and self.settings.gemini_reasoning_effort:
+            # Google recommends the default temperature for Gemini 3+ (lower values can loop).
+            payload["reasoning_effort"] = self.settings.gemini_reasoning_effort
+        if stream and spec.stream_usage:
+            payload["stream_options"] = {"include_usage": True}
+        if endpoint.provider == "openrouter":
             # OpenRouter usage accounting: token counts and cost in the final chunk.
             payload["usage"] = {"include": True}
         return payload
 
-    def _headers(self) -> dict[str, str]:
-        api_key = self.settings.llm_api_key
-        if not api_key:
-            raise LlmAuthenticationError(
-                "Missing LLM API key. Set GEMINI_API_KEY or OPENROUTER_API_KEY in .env."
-            )
-        headers = {
-            "Authorization": f"Bearer {api_key.get_secret_value()}",
-            "Content-Type": "application/json",
-        }
-        if self.provider == "openrouter":
+    def _output_limit(self, endpoint: Endpoint, max_tokens: int | None) -> int:
+        limit = max_tokens or self.settings.llm_max_output_tokens
+        if PROVIDERS[endpoint.provider].thinking_headroom:
+            limit += self.settings.gemini_thinking_tokens  # thinking tokens count toward the limit
+        return limit
+
+    def _headers(self, endpoint: Endpoint) -> dict[str, str]:
+        headers = {"Authorization": f"Bearer {endpoint.api_key}", "Content-Type": "application/json"}
+        if endpoint.provider == "openrouter":
             if self.settings.openrouter_site_url:
                 headers["HTTP-Referer"] = self.settings.openrouter_site_url
             if self.settings.openrouter_app_name:
                 headers["X-Title"] = self.settings.openrouter_app_name
         return headers
 
-    def _parse_stream_line(self, line: str) -> LlmStreamChunk | None:
+    def _anthropic_client(self, endpoint: Endpoint, *, streaming: bool) -> Any:
+        read = self.settings.llm_stream_idle_timeout_seconds if streaming else self.settings.request_timeout_seconds
+        return anthropic_chat.client_for(
+            endpoint.api_key, endpoint.base_url, read_timeout=read, request_timeout=self.settings.request_timeout_seconds
+        )
+
+    def _parse_stream_line(self, endpoint: Endpoint, line: str) -> LlmStreamChunk | None:
         # SSE comments (": OPENROUTER PROCESSING") and blank keep-alives are ignored.
         if not line or not line.startswith("data:"):
             return None
@@ -280,11 +395,11 @@ class OpenRouterClient:
         try:
             payload = json.loads(data)
         except json.JSONDecodeError as exc:
-            raise LlmProviderError(f"Invalid streaming JSON from {self.provider_name}: {data[:200]}") from exc
+            raise LlmProviderError(f"Invalid streaming JSON from {self._name(endpoint)}: {data[:200]}") from exc
         if isinstance(payload, dict) and payload.get("error"):
             error = payload["error"]
             message = error.get("message") if isinstance(error, dict) else str(error)
-            raise LlmProviderError(f"{self.provider_name} stream error: {message}")
+            raise LlmProviderError(f"{self._name(endpoint)} stream error: {message}")
 
         usage = self._parse_usage(payload.get("usage"))
         choice = self._first_choice(payload)
@@ -321,13 +436,79 @@ class OpenRouterClient:
             cost=float(cost) if isinstance(cost, (int, float)) else None,
         )
 
-    def _raise_provider_error(self, response: httpx.Response) -> None:
-        text = response.text[:1000]
+    # -- errors, retries and fallbacks ------------------------------------------------------
+
+    @staticmethod
+    def _status(response: httpx.Response) -> int:
         # Gemini answers an invalid key with HTTP 400 API_KEY_INVALID.
-        if response.status_code in {401, 403} or "API_KEY_INVALID" in text:
-            key_name = "GEMINI_API_KEY" if self.provider == "gemini" else "OPENROUTER_API_KEY"
-            raise LlmAuthenticationError(
-                f"{self.provider_name} returned HTTP {response.status_code}. "
-                f"Check {key_name} and model access."
+        if response.status_code == 400 and "API_KEY_INVALID" in response.text:
+            return 401
+        return response.status_code
+
+    def _name(self, endpoint: Endpoint) -> str:
+        return PROVIDERS[endpoint.provider].label
+
+    def _provider_error(self, endpoint: Endpoint, response: httpx.Response) -> LlmError:
+        text = response.text[:1000]
+        if self._status(response) in AUTH_STATUS:
+            return LlmAuthenticationError(
+                f"{self._name(endpoint)} returned HTTP {response.status_code}. "
+                f"Check the {endpoint.label} API key in Settings and model access."
             )
-        raise LlmProviderError(f"{self.provider_name} returned HTTP {response.status_code}: {text}")
+        return LlmProviderError(f"{self._name(endpoint)} returned HTTP {response.status_code}: {text}")
+
+    @staticmethod
+    def _next_step(status_code: int | None, attempt: int, *, has_next_model: bool) -> str:
+        """After a failed attempt: 'retry' it, 'fallback' to the next attempt, or 'stop'.
+
+        ``None`` means no answer at all (timeout, dropped connection): like a quota or key
+        error it moves on at once, and the last attempt gets one more try.
+        """
+        if status_code in AUTH_STATUS:
+            return "fallback" if has_next_model else "stop"
+        if status_code is None:
+            if has_next_model:
+                return "fallback"
+            return "retry" if attempt < FALLBACK_AFTER_ATTEMPTS else "stop"
+        if status_code not in RETRYABLE_STATUS:
+            return "stop"
+        if has_next_model and (status_code == 429 or attempt >= FALLBACK_AFTER_ATTEMPTS):
+            return "fallback"
+        return "retry" if attempt < RETRY_ATTEMPTS else "stop"
+
+    async def _note_failure(self, endpoint: Endpoint, failure: AttemptFailed) -> None:
+        """Show a rejected or exhausted key on the Settings page."""
+        if self._database is None or failure.status not in {*AUTH_STATUS, 429}:
+            return
+        status = "invalid_key" if failure.status in AUTH_STATUS else "quota"
+        try:
+            await record_status(self._database, endpoint.connection_id, status, str(failure.error)[:500])
+        except Exception:
+            logger.warning("llm_status_not_recorded", exc_info=True)
+
+    def _log_fallback(
+        self, endpoint: Endpoint, model: str, fallback: tuple[Endpoint, str], status_code: int | None
+    ) -> None:
+        logger.warning(
+            "llm_model_fallback",
+            extra={
+                "provider": endpoint.provider,
+                "model": model,
+                "connection": endpoint.label,
+                "fallback_provider": fallback[0].provider,
+                "fallback": fallback[1],
+                "fallback_connection": fallback[0].label,
+                "status_code": status_code,
+            },
+        )
+
+    async def _wait_before_retry(self, attempt: int, status_code: int | None) -> None:
+        delay = 2 ** (attempt - 1) + random.uniform(0, 0.5)
+        logger.warning(
+            "llm_request_retry",
+            extra={"status_code": status_code, "attempt": attempt, "delay_seconds": delay},
+        )
+        await asyncio.sleep(delay)
+
+
+LlmRouter = OpenRouterClient
