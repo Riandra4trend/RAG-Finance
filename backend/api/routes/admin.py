@@ -6,10 +6,11 @@ from sqlalchemy import func, select
 from backend.api.dependencies import get_container
 from backend.auth.dependencies import CurrentUser, require_admin
 from backend.core.container import Container
-from backend.core.errors import NotFoundError
+from backend.core.errors import AppError, NotFoundError
 from backend.db.models import RetrievalLog
+from backend.domains import DOMAINS
 from backend.rag.citations import citation_payload
-from backend.rag.prompts import build_answer_messages, build_general_messages
+from backend.rag.service import quota_free_mode
 from backend.retrieval.query_understanding import analyze_query
 from backend.retrieval.types import RetrievalFilters
 from backend.schemas.api import AdminStats, DebugRetrieveRequest, DebugRetrieveResponse, LogDetail, LogPage, LogSummary
@@ -82,28 +83,30 @@ async def log_detail(
 async def debug_retrieve(
     body: DebugRetrieveRequest, _user: CurrentUser = Depends(require_admin), container: Container = Depends(get_container)
 ) -> DebugRetrieveResponse:
-    """Run the retrieval pipeline without the LLM and return the full trace."""
+    """Run the retrieval pipeline without the answer LLM and return the full trace.
+
+    The LLM query planner runs only with ``use_planner`` (it spends quota); the prompt is the
+    one the chat would send first for this retrieval."""
     from datetime import date
 
-    analysis = analyze_query(body.query, domain=body.domain)
-    result = await container.retrieval.retrieve(
-        analysis, filters=RetrievalFilters(domain=body.domain, sources=body.sources), use_reranker=body.use_reranker
+    if body.domain is not None and body.domain not in DOMAINS:  # None: routed as in the chat
+        raise AppError(f"Unknown knowledge domain '{body.domain}'.", code="invalid_domain", status_code=422)
+    configured_mode = container.settings.query_planner_mode
+    planner_mode = configured_mode if body.use_planner else quota_free_mode(configured_mode)
+    result = await container.retrieval.retrieve_question(
+        body.query,
+        requested_domain=body.domain,
+        filters=RetrievalFilters(sources=body.sources),
+        planner_complete=container.rag.planner_complete_for(planner_mode),
+        planner_mode=planner_mode,
+        use_reranker=body.use_reranker,
     )
+    analysis = result.analysis or analyze_query(body.query, domain=result.domain_used)
     prompt = None
     if body.include_prompt:
-        # The prompt the chat would use: grounded, or the general-knowledge one without evidence.
-        fallback = container.settings.general_knowledge_fallback and container.llm.is_configured
-        today = date.today()
-        messages = None
-        if result.evidence:
-            messages = build_answer_messages(
-                question=body.query, analysis=analysis, evidence=result.evidence, history=[], summary=None,
-                today=today, general_fallback=fallback,
-            )
-        elif fallback:
-            messages = build_general_messages(
-                question=body.query, analysis=analysis, history=[], summary=None, today=today
-            )
+        messages = container.rag.answer_messages(
+            question=body.query, analysis=analysis, retrieval=result, history=[], summary=None, today=date.today()
+        )
         if messages:
             prompt = "\n\n".join(f"[{message.role}]\n{message.content}" for message in messages)
     return DebugRetrieveResponse(

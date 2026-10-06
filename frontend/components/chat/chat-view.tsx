@@ -17,7 +17,7 @@ import { CopyButton } from "@/components/ui/copy-button";
 import { Dialog, SheetContent } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState, ErrorState } from "@/components/ui/states";
-import { queryKeys, useConfig } from "@/hooks/use-api";
+import { queryKeys, useConfig, useIsAdmin } from "@/hooks/use-api";
 import { useMediaQuery, WIDE_LAYOUT_QUERY } from "@/hooks/use-media-query";
 import { useStickToBottom } from "@/hooks/use-stick-to-bottom";
 import { ApiError } from "@/lib/api/client";
@@ -30,6 +30,7 @@ import type { Citation } from "@/types/api";
 export function ChatView({ conversationId }: { conversationId: string | null }) {
   const chat = useChat();
   const config = useConfig();
+  const isAdmin = useIsAdmin();
   const wide = useMediaQuery(WIDE_LAYOUT_QUERY);
 
   const conversation = useQuery({
@@ -54,15 +55,15 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
   const selectedKey = selection && selection.turnKey === lastTurnKey ? selection.key : null;
   const highlight = highlightState && highlightState.turnKey === lastTurnKey ? highlightState : null;
 
-  // Opening a conversation continues in its domain; the user may switch before the next question.
-  const loadedDomain = conversation.data?.domain;
+  // Opening a conversation continues in its domain: with "Otomatis" the server keeps a follow-up in
+  // its conversation's domain. The user may still pick a domain for the next question.
   const loadedId = conversation.data?.id;
   const domainAppliedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!loadedId || !loadedDomain || domainAppliedFor.current === loadedId) return;
+    if (!loadedId || domainAppliedFor.current === loadedId) return;
     domainAppliedFor.current = loadedId;
-    if (!isStreaming) setDomain(loadedDomain);
-  }, [loadedId, loadedDomain, isStreaming, setDomain]);
+    if (!isStreaming) setDomain(null);
+  }, [loadedId, isStreaming, setDomain]);
 
   const thread = useMemo(
     () => buildThread(conversation.data?.messages ?? [], liveTurn),
@@ -83,7 +84,9 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
     liveTurn?.status === "done"
       ? liveTurn.answerMode === "general"
         ? "General answer ready. It is not verified against the indexed official documents."
-        : "Answer ready."
+        : liveTurn.answerMode === "hybrid"
+          ? "Answer ready. Part of it comes from general knowledge and is not verified."
+          : "Answer ready."
       : liveTurn?.status === "error"
         ? `The answer failed: ${liveTurn.error?.message ?? "unknown error"}`
         : liveTurn?.status === "stopped"
@@ -194,12 +197,12 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
         <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto" id="chat-scroll">
           {config.data && !config.data.llm_configured ? (
             <div className="mx-auto w-full max-w-3xl px-4 pt-4 sm:px-6">
-              <LlmBanner />
+              <LlmBanner canConfigure={isAdmin} />
             </div>
           ) : null}
 
           {showEmpty ? (
-            <EmptyChat domain={activeDomain} loading={config.isLoading} onPick={pickSuggestion} />
+            <EmptyChat domain={activeDomain} domains={domains} loading={config.isLoading} onPick={pickSuggestion} />
           ) : null}
 
           {config.isError && showEmpty ? (
@@ -282,9 +285,10 @@ export function ChatView({ conversationId }: { conversationId: string | null }) 
               domains={domains}
               domain={domain}
               onDomainChange={setDomain}
-              models={config.data?.models ?? []}
+              modelOptions={config.data?.model_options ?? null}
               model={chat.model}
               onModelChange={chat.setModel}
+              canConfigureModels={isAdmin}
             />
             <p className="mt-2 text-center text-[0.7rem] text-muted-foreground">
               Research aid, not legal advice. Verify with the official document before relying on an answer.

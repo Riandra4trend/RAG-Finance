@@ -167,6 +167,24 @@ describe("AssistantMessage answer modes", () => {
     expect(screen.getByRole("button", { name: /1 source/ })).toBeInTheDocument();
   });
 
+  it("labels a hybrid answer: cited from the sources, the rest general knowledge", () => {
+    renderMessage(
+      answer({
+        answerMode: "hybrid",
+        content: `${CONTENT}\n\n### Pengetahuan umum (belum diverifikasi)\nPPN dipungut bila vendor PKP.`,
+        unverifiedReferences: ["PMK 131 Tahun 2024"],
+      }),
+    );
+    expect(screen.getByText("Sebagian dari sumber resmi, sebagian pengetahuan umum")).toBeInTheDocument();
+    const note = screen.getByRole("note");
+    expect(note).toHaveTextContent("Pengetahuan umum (belum diverifikasi)");
+    expect(note).toHaveTextContent("Regulations to check: PMK 131 Tahun 2024");
+    expect(screen.queryByText("General answer · unverified")).toBeNull();
+    // cited like a grounded answer: citation chips and the sources stay
+    expect(screen.getByRole("button", { name: /2 sources/ })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Pengetahuan umum (belum diverifikasi)" })).toBeInTheDocument();
+  });
+
   it("shows the no-evidence banner for a no-answer, including old messages without answer_mode", () => {
     renderMessage(
       answer({ answerMode: null, isSufficient: false, citations: [], content: "Saya belum menemukan dasar hukum." }),

@@ -253,16 +253,49 @@ def test_question_without_distinctive_concepts_uses_the_similarity_floor() -> No
     assert ctx.is_sufficient([], analysis, settings=calibrated) is False
 
 
-def test_uncategorised_tax_documents_are_down_ranked() -> None:
+def test_only_tax_documents_tagged_lainnya_are_down_ranked() -> None:
     analysis = analyze("kalau gaji saya 200 juta per bulan kena pph berapa", "tax")
-    tagged = make_candidate(domain="tax", relevance=0.5, tags={"jenis_pajak": ["KUP", "Lainnya", "PPN", "PPh"]})
-    other = make_candidate(domain="tax", relevance=0.5, tags={"jenis_pajak": ["Lainnya"]})
-    uncategorised = make_candidate(domain="tax", relevance=0.5, tags={"kategori_pajak": [], "jenis_pajak": []})
-    not_enriched = make_candidate(domain="tax", relevance=0.5, tags={})
-    finance = make_candidate(domain="finance", relevance=0.5, tags={})
+    tagged = make_candidate(domain="tax", relevance=0.5, regulation_key="PMK:1:2020",
+                            tags={"jenis_pajak": ["KUP", "Lainnya", "PPN", "PPh"]})
+    other = make_candidate(domain="tax", relevance=0.5, regulation_key="UU:7:2011", tags={"jenis_pajak": ["Lainnya"]})
+    # Not categorised (e.g. PMK 131/2018 Kawasan Berikat, and every jdih_kemenkeu copy): unknown, not off topic.
+    uncategorised = make_candidate(domain="tax", relevance=0.5, regulation_key="PMK:131:2018",
+                                   tags={"kategori_pajak": [], "jenis_pajak": []})
+    not_enriched = make_candidate(domain="tax", relevance=0.5, regulation_key="PMK:3:2020", tags={})
+    finance = make_candidate(domain="finance", relevance=0.5, regulation_key="POJK:1:2020",
+                             tags={"jenis_pajak": ["Lainnya"]})
     ranking.score_candidates([tagged, other, uncategorised, not_enriched, finance], analysis, settings=SETTINGS)
-    assert other.features["off_topic"] == uncategorised.features["off_topic"] == 1.0
-    assert tagged.features["off_topic"] == not_enriched.features["off_topic"] == finance.features["off_topic"] == 0.0
+    assert other.features["off_topic"] == 1.0
+    assert tagged.features["off_topic"] == uncategorised.features["off_topic"] == 0.0
+    assert not_enriched.features["off_topic"] == finance.features["off_topic"] == 0.0
     assert tagged.score > not_enriched.score > other.score
     assert not_enriched.score - other.score == pytest.approx(SETTINGS.ranking_weight_off_topic)
-    assert other.score == pytest.approx(uncategorised.score)
+    assert uncategorised.score == pytest.approx(not_enriched.score)
+
+
+# -- sufficiency: coverage alone is not evidence ----------------------------------------------
+
+VENDOR_QUESTION = "Kalau perusahaan saya bayar jasa ke vendor Rp100 juta, apakah ada pajaknya?"
+
+
+def shared_words_chunk(**overrides) -> Candidate:  # noqa: ANN003
+    """An OJK elucidation that shares "perusahaan", "bayar" and "pajak" with the vendor question
+    (like POJK 27/2015 Penjelasan Pasal 41, which passed the old gate in the finance domain)."""
+    values = {"heading": "", "vector_similarity": None,
+              "text": "Perusahaan wajib membayar pajak sesuai ketentuan peraturan perundang-undangan."}
+    return make_candidate(**{**values, **overrides})
+
+
+def test_shared_words_need_similarity_or_a_strict_keyword_tier() -> None:
+    analysis = analyze(VENDOR_QUESTION, "finance")
+    assert [concept[0] for concept in keyword_concepts(analysis, analysis.original)] == [
+        ["perusahaan"], ["bayar"], ["vendor"], ["pajaknya"]]  # "rp100" is an amount, "jasa" generic in finance
+    calibrated = make_settings(retrieval_min_similarity=0.834)
+    loose = shared_words_chunk()
+    assert ctx.is_sufficient([loose], analysis, settings=calibrated) is False
+    assert loose.features["keyword_coverage"] == 0.75
+    assert ctx.is_sufficient([shared_words_chunk(keyword_tier="any")], analysis, settings=calibrated) is False
+    assert ctx.is_sufficient([shared_words_chunk(vector_similarity=0.80)], analysis, settings=calibrated) is False
+    assert ctx.is_sufficient([shared_words_chunk(vector_similarity=0.84)], analysis, settings=calibrated) is True
+    for tier in sorted(ctx.STRICT_KEYWORD_TIERS):
+        assert ctx.is_sufficient([shared_words_chunk(keyword_tier=tier)], analysis, settings=calibrated) is True

@@ -11,6 +11,7 @@ router = APIRouter(tags=["config"])
 @router.get("/config", response_model=AppConfig)
 async def app_config(container: Container = Depends(get_container)) -> AppConfig:
     settings = container.settings
+    options = await container.llm.model_options()
     return AppConfig(
         app_name=settings.app_name,
         version=settings.app_version,
@@ -26,9 +27,10 @@ async def app_config(container: Container = Depends(get_container)) -> AppConfig
             )
             for domain in DOMAINS.values()
         ],
-        models=settings.available_models,
-        default_model=settings.llm_default_model,
-        llm_configured=container.llm.is_configured,
+        models=[option.id for option in options],
+        model_options=options,
+        default_model=await container.llm.default_model(),
+        llm_configured=bool(options),
         general_knowledge_fallback=settings.general_knowledge_fallback,
         embedding_model=container.embedder.model_key,
         reranker=container.reranker.name,

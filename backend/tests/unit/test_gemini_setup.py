@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -10,7 +11,7 @@ from backend.embeddings.rate_limit import EmbeddingRateLimiter
 from backend.llm.exceptions import LlmAuthenticationError, LlmProviderError
 from backend.llm.openrouter import OpenRouterClient
 from backend.models.llm import ChatMessage
-from backend.tests.conftest import make_settings
+from backend.tests.conftest import keyed_router, make_settings
 
 # -- provider selection -----------------------------------------------------------------------
 
@@ -36,7 +37,7 @@ def test_openrouter_key_takes_precedence_and_empty_gemini_key_is_unset() -> None
 
 def gemini_client(handler, **overrides) -> OpenRouterClient:  # noqa: ANN001, ANN003
     settings = make_settings(gemini_api_key="g-key", openrouter_site_url="https://example.test", **overrides)
-    return OpenRouterClient(settings, transport=httpx.MockTransport(handler))
+    return keyed_router(settings, httpx.MockTransport(handler))
 
 
 async def test_gemini_stream_payload_and_headers() -> None:
@@ -54,7 +55,7 @@ async def test_gemini_stream_payload_and_headers() -> None:
         return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
 
     client = gemini_client(handler, gemini_model="gemini-3.8-flash", llm_max_output_tokens=1800)
-    assert client.is_configured and client.provider_name == "Gemini"
+    assert client.is_configured
     chunks = [chunk async for chunk in client.stream_chat([ChatMessage(role="user", content="hi")])]
     assert "".join(chunk.content for chunk in chunks) == "Halo"
     assert any(chunk.usage and chunk.usage.total_tokens == 6 for chunk in chunks)
@@ -131,6 +132,61 @@ async def test_overloaded_or_rate_limited_model_falls_back(monkeypatch: pytest.M
     assert seen == ["m1", "m2"] + ["m3"] * module.RETRY_ATTEMPTS
 
 
+def stalling_router(behaviour: dict[str, list[str]], seen: list[str]):  # noqa: ANN201
+    """Each model follows its queued behaviour ('stall': accepts and never sends a byte,
+    'timeout': the connection times out), then answers normally."""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append(body["model"])
+        queue = behaviour.get(body["model"], [])
+        action = queue.pop(0) if queue else "ok"
+        if action == "timeout":
+            raise httpx.ReadTimeout("read timed out", request=request)
+        if action == "stall":
+            async def never():  # noqa: ANN202
+                await asyncio.Event().wait()
+                yield b""
+
+            return httpx.Response(200, content=never())
+        if body["stream"]:
+            return httpx.Response(
+                200, content=b'data: {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n'
+            )
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    return handler
+
+
+async def test_stalled_or_unreachable_model_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def no_wait(self, attempt: int, status_code: int | None) -> None:  # noqa: ANN001
+        return None
+
+    monkeypatch.setattr(OpenRouterClient, "_wait_before_retry", no_wait)
+    overrides = {"gemini_model": "m1", "llm_fallback_models": ["m2"], "llm_first_token_timeout_seconds": 0.05}
+    message = [ChatMessage(role="user", content="x")]
+
+    seen: list[str] = []  # accepted but silent: replaced once the first-token timeout passes
+    client = gemini_client(stalling_router({"m1": ["stall"]}, seen), **overrides)
+    chunks = [chunk async for chunk in client.stream_chat(message)]
+    assert "".join(chunk.content for chunk in chunks) == "ok" and chunks[0].model == "m2" and seen == ["m1", "m2"]
+
+    for call in ("stream", "complete"):  # a dropped connection before any output
+        seen = []
+        client = gemini_client(stalling_router({"m1": ["timeout"]}, seen), **overrides)
+        if call == "stream":
+            text = "".join([chunk.content async for chunk in client.stream_chat(message)])
+        else:
+            text = (await client.complete_chat(message)).content
+        assert text == "ok" and seen == ["m1", "m2"]
+
+    seen = []  # every model stalls: the last one gets one more try, then a clear error
+    client = gemini_client(stalling_router({"m1": ["stall"], "m2": ["stall", "stall"]}, seen), **overrides)
+    with pytest.raises(LlmProviderError, match="did not answer"):
+        [chunk async for chunk in client.stream_chat(message)]
+    assert seen == ["m1", "m2", "m2"]
+
+
 async def test_stream_cut_off_mid_answer_is_an_error() -> None:
     def cut_off(request: httpx.Request) -> httpx.Response:  # no finish_reason, no [DONE]
         return httpx.Response(200, content=b'data: {"choices": [{"delta": {"content": "Berdasarkan simulasi"}}]}\n\n')
@@ -181,7 +237,7 @@ async def test_gemini_invalid_key_is_an_authentication_error() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(400, json={"error": {"status": "INVALID_ARGUMENT", "details": [{"reason": "API_KEY_INVALID"}]}})
 
-    with pytest.raises(LlmAuthenticationError, match="GEMINI_API_KEY"):
+    with pytest.raises(LlmAuthenticationError, match="Gemini API key in Settings"):
         await gemini_client(handler).complete_chat([ChatMessage(role="user", content="x")])
 
 

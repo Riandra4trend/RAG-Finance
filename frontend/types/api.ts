@@ -27,8 +27,13 @@ export interface AppConfig {
   environment: string;
   auth_enabled: boolean;
   domains: DomainInfo[];
+  /** Qualified ids of `model_options` ("<provider>:<model>"). */
   models: string[];
-  default_model: string;
+  /** Only models of providers that have an API key (entered in Settings). */
+  model_options: ModelOption[];
+  /** Qualified id; null when no provider is configured. */
+  default_model: string | null;
+  /** False when `model_options` is empty. */
   llm_configured: boolean;
   /**
    * The GENERAL_KNOWLEDGE_FALLBACK setting. When true and `llm_configured`, questions the indexed
@@ -128,7 +133,11 @@ export interface Citation {
 
 export interface ChatRequest {
   message?: string;
-  domain?: string;
+  /**
+   * Omit (or null) for automatic routing: the server picks the domain from the question's words
+   * (a follow-up keeps its conversation's domain) and names it in the `domain` stream event.
+   */
+  domain?: string | null;
   conversation_id?: string | null;
   model?: string | null;
   regenerate?: boolean;
@@ -145,14 +154,18 @@ export interface LlmUsage {
 }
 
 /**
- * grounded: answered from cited official evidence · general: general knowledge, labelled and
- * uncited · no_answer: explicit "no sufficient legal basis" answer.
+ * grounded: answered from cited official evidence · hybrid: cited for the parts the evidence
+ * answers, plus a final "Pengetahuan umum (belum diverifikasi)" section for the rest ·
+ * general: general knowledge, labelled and uncited · no_answer: explicit "no sufficient legal
+ * basis" answer.
  */
-export type AnswerMode = "grounded" | "general" | "no_answer";
+export type AnswerMode = "grounded" | "hybrid" | "general" | "no_answer";
 
 export interface ChatResponse {
   conversation_id: string;
   message_id: string;
+  /** The domain the answer was searched in (absent from older servers). */
+  domain?: string | null;
   answer: string;
   answer_mode: AnswerMode;
   citations: Citation[];
@@ -205,10 +218,28 @@ export interface TokenEvent {
 
 export type DoneEvent = ChatResponse;
 
-/** Sent before the text of a non-grounded answer: discard any text streamed so far, then append tokens again. */
+/**
+ * Sent before the text of a non-grounded answer: discard any text streamed so far, then append
+ * tokens again. A hybrid answer may be announced only by `done` (whose `answer_mode` is final).
+ */
 export interface AnswerModeEvent {
   mode: Exclude<AnswerMode, "grounded">;
-  reason: "insufficient_evidence" | "evidence_not_relevant";
+  reason: "insufficient_evidence" | "evidence_not_relevant" | "partial_evidence";
+}
+
+/**
+ * Why a domain was searched: requested (the request named it) · conversation (a follow-up kept
+ * its conversation's domain) · hints (the question's words) · compared (a tie: both searched,
+ * the better kept) · default (a tie without dual search) · rerouted (the first domain had no
+ * evidence, the question points to this one).
+ */
+export type DomainReason = "requested" | "conversation" | "hints" | "compared" | "default" | "rerouted";
+
+/** The domain the answer is searched in, sent after retrieval. */
+export interface DomainEvent {
+  requested: string | null;
+  used: string;
+  reason: DomainReason;
 }
 
 export interface StreamErrorEvent {
@@ -221,6 +252,7 @@ export interface StreamErrorEvent {
 export type ChatStreamEvent =
   | { event: "conversation"; data: ConversationEvent }
   | { event: "status"; data: StatusEvent }
+  | { event: "domain"; data: DomainEvent }
   | { event: "analysis"; data: AnalysisEvent }
   | { event: "sources"; data: SourcesEvent }
   | { event: "answer_mode"; data: AnswerModeEvent }
@@ -251,11 +283,19 @@ export interface ConversationSummary {
 
 /** Keys the backend stores in `MessageOut.meta` for assistant messages. */
 export interface MessageMeta {
+  /** The domain the answer was searched in, and why (see `DomainReason`). */
   domain?: string;
+  domain_reason?: DomainReason;
   is_sufficient?: boolean;
   /** Missing on messages saved before answer modes existed: derive it from `is_sufficient`. */
   answer_mode?: AnswerMode;
   answer_mode_reason?: string | null;
+  /** The server's notice at the start of a general answer (null for other modes). */
+  notice?: string | null;
+  /** Per part of the question (plan part id): did the evidence support it? */
+  part_coverage?: Record<string, boolean>;
+  /** The parts (their questions) no evidence supported. */
+  gaps?: string[];
   warnings?: string[];
   unverified_references?: string[];
   near_misses?: Citation[];
@@ -490,6 +530,7 @@ export interface SearchResultDocument {
 
 export interface SearchResponse {
   query: string;
+  /** The domain searched: the one asked for, or without one the domain the query's words point to. */
   domain: string;
   analysis: QueryAnalysisTrace;
   results: SearchResultDocument[];
@@ -619,6 +660,119 @@ export interface UploadResponse {
   message: string;
 }
 
+/* ---------------------------------------------------- LLM providers & API keys */
+
+/**
+ * A chat model the server can call. `id` is the qualified id `"<provider>:<model>"` (split on the
+ * first colon only: OpenRouter model names may contain ":"); send it as `ChatRequest.model`.
+ */
+export interface ModelOption {
+  id: string;
+  model: string;
+  provider: string;
+  provider_label: string;
+}
+
+export type LlmProtocol = "openai" | "anthropic";
+
+export interface ProviderInfo {
+  /** "openai" | "anthropic" | "gemini" | "deepseek" | "qwen" | "openrouter" | "mistral" | "xai" | "groq" | "custom" … */
+  key: string;
+  label: string;
+  protocol: LlmProtocol | string;
+  /** Null for "custom". */
+  default_base_url: string | null;
+  base_url_required: boolean;
+  base_url_editable: boolean;
+  /** Suggestions, preselected after discovery. */
+  recommended_models: string[];
+  /** Where to create a key. */
+  key_url: string | null;
+}
+
+export type ConnectionStatus = "unverified" | "ok" | "invalid_key" | "quota" | "error" | "undecryptable";
+
+/** One API key. The server never returns the key itself, only `key_hint` (e.g. "…a1B2"). */
+export interface LlmConnection {
+  /** A uuid. */
+  id: string;
+  /** Keys are only entered in Settings and stored in the database. */
+  source: "db";
+  /** Always false: every key is editable in Settings. */
+  read_only?: boolean;
+  provider: string;
+  label: string | null;
+  /** Null = the provider's default base URL. */
+  base_url: string | null;
+  key_hint: string | null;
+  /** Enabled model names (unqualified) for this key. */
+  models: string[];
+  enabled: boolean;
+  /** Lower first: keys of the same provider are tried in this order. */
+  priority: number;
+  status: ConnectionStatus | string;
+  status_message: string | null;
+  last_checked_at: string | null;
+}
+
+export interface LlmSettings {
+  providers: ProviderInfo[];
+  /** Stored keys by provider and priority. */
+  connections: LlmConnection[];
+  default_model: string | null;
+  /** Qualified ids, tried in order when the selected model fails. */
+  fallback_models: string[];
+  model_options: ModelOption[];
+  /** False when SECRET_KEY is not set on the server: keys cannot be stored. */
+  can_store_keys: boolean;
+}
+
+export interface LlmConnectionCreate {
+  provider: string;
+  api_key: string;
+  label?: string | null;
+  base_url?: string | null;
+  models: string[];
+  enabled?: boolean;
+  priority?: number;
+}
+
+/** Omit `api_key` to keep the stored key. */
+export interface LlmConnectionUpdate {
+  label?: string | null;
+  api_key?: string | null;
+  base_url?: string | null;
+  models?: string[];
+  enabled?: boolean;
+  priority?: number;
+}
+
+/** With `connection_id` and no `api_key`, the stored key is tested (and that connection's status updated). */
+export interface DiscoverRequest {
+  provider: string;
+  api_key?: string | null;
+  base_url?: string | null;
+  connection_id?: string | null;
+}
+
+export interface DiscoveredModel {
+  id: string;
+  recommended: boolean;
+}
+
+export interface DiscoverResult {
+  ok: boolean;
+  status: ConnectionStatus | string;
+  error: string | null;
+  /** Empty when `ok` is false; recommended models first. */
+  models: DiscoveredModel[];
+}
+
+export interface LlmPreferences {
+  default_model: string | null;
+  fallback_models: string[];
+}
+
 /* ------------------------------------------------------------------ admin */
 
 /** Vectors stored for an embedding model other than the configured one. */
@@ -669,8 +823,11 @@ export interface AdminStats {
 
 /* ------------------------------------------------------ logs and traces */
 
-/** `general`: answered from general knowledge because the indexed evidence was insufficient. */
-export type LogStatus = "success" | "no_evidence" | "general" | "error" | "stopped";
+/**
+ * `general`: answered from general knowledge because the indexed evidence was insufficient;
+ * `hybrid`: cited, with a labelled general-knowledge section for the parts the evidence left open.
+ */
+export type LogStatus = "success" | "hybrid" | "no_evidence" | "general" | "error" | "stopped";
 
 export interface RegulationRefTrace {
   key: string;
@@ -725,6 +882,8 @@ export interface TraceCandidateBrief {
   status: string;
   vector_similarity: number | null;
   keyword_score: number | null;
+  /** The strictest full-text tier that matched ("all", "all_but_one", "any", ...); absent in older logs. */
+  keyword_tier?: string | null;
 }
 
 export interface TraceCandidate extends TraceCandidateBrief {
@@ -816,6 +975,41 @@ export interface RetrievalTrace {
   other_domain_matches: { regulation_key: string; domain: string }[];
   missing_regulations: string[];
   is_sufficient: boolean;
+  /** Domain routing (absent in traces written before it). */
+  domain?: DomainTrace;
+  /** The query plan (absent with QUERY_PLANNER_MODE=off and in older traces). */
+  plan?: QueryPlanTrace;
+  /** Per plan part id: did the evidence support it? */
+  part_coverage?: Record<string, boolean>;
+}
+
+export interface DomainTrace {
+  requested: string | null;
+  used: string;
+  reason: DomainReason;
+  /** Domain words found in the question, per domain. */
+  scores: Record<string, number>;
+  /** Domains searched but not used. */
+  also_searched: { domain: string; is_sufficient: boolean; evidence: number }[];
+}
+
+/** `QueryPlan.to_dict()` from backend/retrieval/planner.py. */
+export interface QueryPlanTrace {
+  domain: string | null;
+  standalone_question: string;
+  parts: {
+    id: string;
+    question: string;
+    search: string[];
+    topics: string[];
+    concepts: { alternatives: string[]; kind: string; df: number | null; optional: boolean }[];
+    /** [regulation key, article or null] */
+    regulations: [string, string | null][];
+  }[];
+  clarify: string[];
+  source: "heuristic" | "llm";
+  /** Why an LLM plan was not used (timeout, invalid JSON, ...); null = as planned. */
+  fallback_reason: string | null;
 }
 
 export interface LogSummary {
@@ -863,10 +1057,13 @@ export interface LogDetail extends LogSummary {
 
 export interface DebugRetrieveRequest {
   query: string;
-  domain?: string;
+  /** Omit (or null) to route as the chat does. */
+  domain?: string | null;
   sources?: string[];
   use_reranker?: boolean;
   include_prompt?: boolean;
+  /** Also run the LLM query planner as the chat would (spends quota); default false. */
+  use_planner?: boolean;
 }
 
 export interface DebugRetrieveResponse {

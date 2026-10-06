@@ -37,6 +37,12 @@ describe("answer mode", () => {
     expect(resolveAnswerMode(onlyAssistant([assistantMessage({})]))).toBeNull();
   });
 
+  it("keeps a persisted hybrid answer hybrid after a reload", () => {
+    const item = onlyAssistant([assistantMessage({ is_sufficient: true, answer_mode: "hybrid" })]);
+    expect(item.answerMode).toBe("hybrid");
+    expect(resolveAnswerMode(item)).toBe("hybrid");
+  });
+
   it("ignores unknown answer_mode values", () => {
     const item = onlyAssistant([assistantMessage({ is_sufficient: true, answer_mode: "bogus" as never })]);
     expect(item.answerMode).toBeNull();

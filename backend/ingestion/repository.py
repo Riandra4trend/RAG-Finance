@@ -5,7 +5,7 @@ import uuid
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +26,16 @@ from backend.ingestion.legal_metadata import (
 )
 from backend.sources.base import DiscoveredDocument, SourceDefinition
 from backend.sources.registry import SOURCES
+
+# Tax categories DJP gives its rules (tags["jenis_pajak"]: PPh, PPN, KUP, ...), and the flag
+# on a copy whose categories were taken from another copy of the same regulation.
+TAX_TYPES_TAG = "jenis_pajak"
+TAX_TYPES_INHERITED_TAG = "jenis_pajak_inherited"
+# Categories a regulation's official copy lacks (DJP tags PMK 141/PMK.03/2015, the list of
+# "jasa lain" subject to PPh Pasal 23, only KUP and PPN).
+TAX_TYPE_CORRECTIONS: dict[str, frozenset[str]] = {
+    "PMK:141:2015": frozenset({"PPh"}),
+}
 
 # Fields a crawler may set on a document (listing or detail level).
 SOURCE_FIELDS = (
@@ -310,6 +320,8 @@ async def reconcile(session: AsyncSession) -> dict[str, int]:
        source's copy of the same regulation (highest authority wins).
     3. A document with unknown status that another regulation revokes *in full*
        becomes ``revoked`` - partial revocations never change a status.
+    4. A copy without tax categories takes those of the regulation's other copies
+       (``reconciled_tax_types``).
     """
     linked = await session.execute(
         update(DocumentRelation)
@@ -369,8 +381,67 @@ async def reconcile(session: AsyncSession) -> dict[str, int]:
             target.status = st.REVOKED
             target.status_basis = f"Dicabut oleh {number or title} (berdasarkan ketentuan penutup)"
             revoked += 1
+
+    copies = (
+        select(Document.regulation_key)
+        .where(Document.regulation_key.is_not(None))
+        .group_by(Document.regulation_key)
+        .having(func.count(Document.id) > 1)
+    )
+    tagged = await session.execute(
+        select(Document.id, Document.regulation_key, Document.tags).where(
+            or_(Document.regulation_key.in_(copies), Document.regulation_key.in_(list(TAX_TYPE_CORRECTIONS)))
+        )
+    )
+    tag_changes = reconciled_tax_types([(row.id, row.regulation_key, row.tags) for row in tagged.all()])
+    for document_id, tags in tag_changes.items():
+        await session.execute(update(Document).where(Document.id == document_id).values(tags=tags))
     await session.commit()
-    return {"relations_linked": linked.rowcount or 0, "status_propagated": propagated, "status_revoked": revoked}
+    return {
+        "relations_linked": linked.rowcount or 0,
+        "status_propagated": propagated,
+        "status_revoked": revoked,
+        "tax_types_reconciled": len(tag_changes),
+    }
+
+
+def reconciled_tax_types(
+    rows: list[tuple[uuid.UUID, str, dict[str, Any] | None]],
+) -> dict[uuid.UUID, dict[str, Any]]:
+    """New ``tags`` for the documents whose tax categories need reconciling.
+
+    ``rows`` are (document id, regulation key, tags) of every copy of some regulations. DJP
+    categorises its rules; another source's copy of the same regulation (JDIH Kemenkeu) has
+    no categories, and a DJP page without a category gives []. Such a copy takes the union of
+    the categories the regulation's other copies publish (plus ``TAX_TYPE_CORRECTIONS``),
+    flagged ``jenis_pajak_inherited``; an inherited value follows those categories and is
+    emptied when none is left. Idempotent: reconciled rows produce no change.
+    """
+    published: dict[str, set[str]] = {}
+    for _document_id, key, tags in rows:
+        tags = tags or {}
+        if tags.get(TAX_TYPES_TAG) and not tags.get(TAX_TYPES_INHERITED_TAG):
+            published.setdefault(key, set()).update(tags[TAX_TYPES_TAG])
+    for key, extra in TAX_TYPE_CORRECTIONS.items():
+        if any(row_key == key for _document_id, row_key, _tags in rows):
+            published.setdefault(key, set()).update(extra)
+
+    changes: dict[uuid.UUID, dict[str, Any]] = {}
+    for document_id, key, tags in rows:
+        tags = tags or {}
+        inherited = bool(tags.get(TAX_TYPES_INHERITED_TAG))
+        if tags.get(TAX_TYPES_TAG) and not inherited:  # the copy's own categories (+ corrections)
+            new = {**tags, TAX_TYPES_TAG: sorted(set(tags[TAX_TYPES_TAG]) | TAX_TYPE_CORRECTIONS.get(key, set()))}
+        elif published.get(key):
+            new = {**tags, TAX_TYPES_TAG: sorted(published[key]), TAX_TYPES_INHERITED_TAG: True}
+        elif inherited:
+            new = {name: value for name, value in tags.items() if name != TAX_TYPES_INHERITED_TAG}
+            new[TAX_TYPES_TAG] = []
+        else:
+            continue
+        if new != tags:
+            changes[document_id] = new
+    return changes
 
 
 async def count_documents(session: AsyncSession, **filters: Any) -> int:

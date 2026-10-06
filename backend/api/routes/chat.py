@@ -16,12 +16,12 @@ from backend.utils.sse import format_sse
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 
-def _prepare(body: ChatRequest, request: Request, user: CurrentUser, container: Container) -> ChatInput:
+async def _prepare(body: ChatRequest, request: Request, user: CurrentUser, container: Container) -> ChatInput:
     if not body.message and not body.regenerate:
         raise AppError("Please enter a question.", code="empty_message", status_code=422)
-    if body.domain not in DOMAINS:
+    if body.domain is not None and body.domain not in DOMAINS:  # None: the server picks the domain
         raise AppError(f"Unknown knowledge domain '{body.domain}'.", code="invalid_domain", status_code=422)
-    container.rag.resolve_model(body.model)
+    await container.rag.resolve_model(body.model)
     identity = str(user.id) if user.id else (request.client.host if request.client else "anonymous")
     rate_limiter.check(f"chat:{identity}", limit=container.settings.rate_limit_chat_per_minute)
     return ChatInput(
@@ -43,8 +43,18 @@ async def chat_stream(
     user: CurrentUser = Depends(get_current_user),
     container: Container = Depends(get_container),
 ) -> StreamingResponse:
-    """Server-Sent Events: conversation, status, analysis, sources, [answer_mode], token*, done | error."""
-    chat_input = _prepare(body, request, user, container)
+    """Server-Sent Events: conversation, status, domain, analysis, sources, [answer_mode], token*, done | error.
+
+    ``domain`` ({requested, used, reason}) names the domain searched: the one requested, or
+    without a request the one the question's words point to (a follow-up keeps its
+    conversation's domain); ``reason`` is one of retrieval.service.DOMAIN_REASONS.
+
+    ``answer_mode`` ({mode: hybrid | general | no_answer, reason: insufficient_evidence |
+    evidence_not_relevant | partial_evidence}) tells the client to discard the text streamed so
+    far; the text of that mode follows. A hybrid answer may be announced only by ``done``
+    (``done.answer_mode`` is always the final mode, ``done.answer`` the final text).
+    """
+    chat_input = await _prepare(body, request, user, container)
 
     async def events() -> AsyncIterator[str]:
         try:
@@ -68,7 +78,7 @@ async def chat(
     container: Container = Depends(get_container),
 ) -> ChatResponse:
     """Non-streaming variant (same pipeline, returns the final validated answer)."""
-    chat_input = _prepare(body, request, user, container)
+    chat_input = await _prepare(body, request, user, container)
     async for event in container.rag.stream(chat_input, user_id=user.id):
         if event.event == "error":
             raise AppError(

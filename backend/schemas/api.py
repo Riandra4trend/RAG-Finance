@@ -22,6 +22,13 @@ class DomainInfo(ApiModel):
     suggested_questions: list[str]
 
 
+class ModelOptionOut(ApiModel):
+    id: str  # "<provider>:<model>", sent back as ChatRequest.model
+    model: str
+    provider: str
+    provider_label: str
+
+
 class AppConfig(ApiModel):
     app_name: str
     version: str
@@ -29,7 +36,8 @@ class AppConfig(ApiModel):
     auth_enabled: bool
     domains: list[DomainInfo]
     models: list[str]
-    default_model: str
+    model_options: list[ModelOptionOut]
+    default_model: str | None
     llm_configured: bool
     general_knowledge_fallback: bool
     embedding_model: str
@@ -56,7 +64,9 @@ class UserInfo(ApiModel):
 
 class ChatRequest(BaseModel):
     message: str = Field(default="", max_length=8000)
-    domain: str = "finance"
+    # None = automatic: the server picks the domain (a follow-up keeps its conversation's domain)
+    # and reports it in the "domain" stream event.
+    domain: str | None = None
     conversation_id: uuid.UUID | None = None
     model: str | None = None
     regenerate: bool = False
@@ -73,8 +83,13 @@ class ChatRequest(BaseModel):
 class ChatResponse(ApiModel):
     conversation_id: uuid.UUID
     message_id: uuid.UUID
+    # The domain the answer was searched in.
+    domain: str | None = None
     answer: str
-    answer_mode: Literal["grounded", "general", "no_answer"]
+    # grounded: cited from the evidence · hybrid: cited, plus a labelled general-knowledge section
+    # for the parts the evidence does not answer · general: general knowledge behind a notice,
+    # uncited · no_answer: the explicit "no sufficient legal basis" answer.
+    answer_mode: Literal["grounded", "hybrid", "general", "no_answer"]
     citations: list[dict[str, Any]]
     warnings: list[str]
     unverified_references: list[str]
@@ -449,10 +464,13 @@ class LogDetail(LogSummary):
 
 class DebugRetrieveRequest(BaseModel):
     query: str = Field(min_length=1, max_length=4000)
-    domain: str = "finance"
+    domain: str | None = None  # None = automatic, as in the chat
     sources: list[str] = Field(default_factory=list)
     use_reranker: bool = True
     include_prompt: bool = False
+    # true: plan as the chat does, including the LLM planner call (QUERY_PLANNER_MODE auto /
+    # always). false: never call it (auto / always plan heuristically), so debugging spends no quota.
+    use_planner: bool = False
 
 
 class DebugRetrieveResponse(ApiModel):
@@ -460,3 +478,100 @@ class DebugRetrieveResponse(ApiModel):
     evidence: list[dict[str, Any]]
     prompt: str | None
     is_sufficient: bool
+
+
+# --- LLM providers & API keys (Settings) ---------------------------------------------------
+
+ConnectionStatus = Literal["unverified", "ok", "invalid_key", "quota", "error", "undecryptable"]
+
+
+class ProviderInfoOut(ApiModel):
+    key: str
+    label: str
+    protocol: Literal["openai", "anthropic"]
+    default_base_url: str | None
+    base_url_required: bool
+    base_url_editable: bool
+    recommended_models: list[str]
+    key_url: str | None
+
+
+class LlmConnectionOut(ApiModel):
+    id: str
+    source: Literal["db"]  # API keys come only from Settings
+    read_only: bool
+    provider: str
+    label: str | None
+    base_url: str | None
+    key_hint: str | None
+    models: list[str]
+    enabled: bool
+    priority: int
+    status: ConnectionStatus
+    status_message: str | None
+    last_checked_at: datetime | None
+
+
+class LlmSettingsOut(ApiModel):
+    providers: list[ProviderInfoOut]
+    connections: list[LlmConnectionOut]
+    default_model: str | None
+    fallback_models: list[str]
+    model_options: list[ModelOptionOut]
+    can_store_keys: bool
+
+
+def _clean_models(value: list[str] | None) -> list[str] | None:
+    if value is None:
+        return None
+    models = [model.strip() for model in value if model and model.strip()]
+    if any(len(model) > 200 for model in models):
+        raise ValueError("Model ids must be at most 200 characters.")
+    return list(dict.fromkeys(models))
+
+
+class LlmConnectionCreate(BaseModel):
+    provider: str = Field(min_length=1, max_length=32)
+    api_key: str = Field(min_length=1, max_length=1000)
+    label: str | None = Field(default=None, max_length=120)
+    base_url: str | None = Field(default=None, max_length=512)
+    models: list[str] = Field(default_factory=list, max_length=200)
+    enabled: bool = True
+    priority: int = Field(default=0, ge=0, le=1000)
+
+    _models = field_validator("models")(_clean_models)
+
+
+class LlmConnectionUpdate(BaseModel):
+    label: str | None = Field(default=None, max_length=120)
+    api_key: str | None = Field(default=None, max_length=1000)
+    base_url: str | None = Field(default=None, max_length=512)
+    models: list[str] | None = Field(default=None, max_length=200)
+    enabled: bool | None = None
+    priority: int | None = Field(default=None, ge=0, le=1000)
+
+    _models = field_validator("models")(_clean_models)
+
+
+class DiscoverRequest(BaseModel):
+    provider: str = Field(min_length=1, max_length=32)
+    api_key: str | None = Field(default=None, max_length=1000)
+    base_url: str | None = Field(default=None, max_length=512)
+    connection_id: str | None = Field(default=None, max_length=64)
+
+
+class DiscoveredModelOut(ApiModel):
+    id: str
+    recommended: bool
+
+
+class DiscoverResultOut(ApiModel):
+    ok: bool
+    status: ConnectionStatus
+    error: str | None
+    models: list[DiscoveredModelOut]
+
+
+class LlmPreferencesIn(BaseModel):
+    default_model: str | None = Field(default=None, max_length=300)
+    fallback_models: list[str] = Field(default_factory=list, max_length=20)

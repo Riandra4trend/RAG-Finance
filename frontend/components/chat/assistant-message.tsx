@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, BookOpen, RefreshCw, RotateCcw, SearchX, ShieldAlert } from "lucide-react";
+import { AlertTriangle, BookOpen, Info, RefreshCw, RotateCcw, SearchX, ShieldAlert } from "lucide-react";
 
 import { AnswerMarkdown } from "@/components/chat/answer-markdown";
 import { Feedback } from "@/components/chat/feedback";
@@ -13,6 +13,9 @@ import { ErrorDetails } from "@/components/ui/states";
 import { formatAnswerForCopy } from "@/lib/chat-export";
 import { resolveAnswerMode, type AssistantItem } from "@/lib/chat-thread";
 import { cn } from "@/lib/utils";
+
+/** Badge of a hybrid answer: part cited from the official sources, part general knowledge. */
+export const HYBRID_LABEL = "Sebagian dari sumber resmi, sebagian pengetahuan umum";
 
 interface AssistantMessageProps {
   item: AssistantItem;
@@ -39,6 +42,7 @@ export function AssistantMessage({
   const insufficient = item.isSufficient === false;
   const mode = resolveAnswerMode(item);
   const general = mode === "general";
+  const hybrid = mode === "hybrid";
   const noAnswer = mode === "no_answer";
   const sourceCount = item.citations.length + (general || noAnswer ? item.nearMisses.length : 0);
   const historicalMode = item.live?.analysis?.temporal_mode === "historical";
@@ -54,6 +58,7 @@ export function AssistantMessage({
         {domainLabel ? <Badge tone="primary">Searched {domainLabel}</Badge> : null}
         {historicalMode ? <Badge tone="warning">Historical question</Badge> : null}
         {general ? <Badge tone="warning">General answer · unverified</Badge> : null}
+        {hybrid ? <Badge tone="warning">{HYBRID_LABEL}</Badge> : null}
         {item.model && item.status === "complete" ? <span className="truncate">Model: {item.model}</span> : null}
       </header>
 
@@ -83,6 +88,24 @@ export function AssistantMessage({
             </p>
             {item.unverifiedReferences.length > 0 ? (
               <p className="text-xs leading-5">
+                <span className="font-medium">Regulations to check:</span> {item.unverifiedReferences.join(", ")}
+              </p>
+            ) : null}
+          </div>
+        </div>
+      ) : hybrid && !streaming ? (
+        <div
+          role="note"
+          className="mb-3 flex gap-2 rounded-lg border border-warning/30 bg-warning/5 p-3 text-xs leading-5 text-muted-foreground"
+        >
+          <Info className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+          <div className="space-y-1">
+            <p>
+              Cited statements come from the indexed official sources. The section &ldquo;Pengetahuan umum (belum
+              diverifikasi)&rdquo; answers the rest from general knowledge: check it before relying on it.
+            </p>
+            {item.unverifiedReferences.length > 0 ? (
+              <p>
                 <span className="font-medium">Regulations to check:</span> {item.unverifiedReferences.join(", ")}
               </p>
             ) : null}

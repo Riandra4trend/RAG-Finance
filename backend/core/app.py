@@ -44,6 +44,9 @@ async def _startup(container: Container) -> None:
         if interrupted:
             logger.warning("ingestion_jobs_interrupted", extra={"count": interrupted})
         container.ingestion.schedule_stale_check()
+        load_models = getattr(container.llm, "catalog", None)
+        if load_models is not None:  # the chat models (keys from .env and Settings)
+            await load_models()
     except Exception:
         logger.exception("startup_tasks_failed", extra={"detail": "Have the migrations been applied?"})
     if not settings.auth_enabled:

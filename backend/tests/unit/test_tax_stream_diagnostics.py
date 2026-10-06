@@ -6,9 +6,8 @@ import logging
 import httpx
 import pytest
 
-from backend.llm.openrouter import OpenRouterClient
 from backend.models.llm import ChatMessage
-from backend.tests.conftest import make_settings
+from backend.tests.conftest import keyed_router, make_settings
 
 
 def sse(*payloads: object) -> bytes:
@@ -30,7 +29,7 @@ async def test_stream_completion_logs_finish_reason_and_raw_usage(caplog: pytest
         )
         return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
 
-    client = OpenRouterClient(make_settings(gemini_api_key="g-test"), transport=httpx.MockTransport(handler))
+    client = keyed_router(make_settings(gemini_api_key="g-test"), httpx.MockTransport(handler))
     with caplog.at_level(logging.INFO, logger="backend.llm.openrouter"):
         chunks = [chunk async for chunk in client.stream_chat([ChatMessage(role="user", content="hi")])]
     assert chunks[-1].is_done

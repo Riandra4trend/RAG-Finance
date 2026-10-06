@@ -53,6 +53,7 @@ describe("LogsView", () => {
     expect(row.getByText("No")).toBeInTheDocument();
     expect(row.getByText("4.2 s")).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "General answer" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Hybrid answer" })).toBeInTheDocument();
   });
 
   it("keeps filter changes in the URL and resets the page", async () => {

@@ -100,8 +100,11 @@ export function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       { key: "finance", label: "Keuangan", short_label: "Finance", description: "", suggested_questions: [] },
       { key: "tax", label: "Perpajakan", short_label: "Tax", description: "", suggested_questions: [] },
     ],
-    models: ["gemini-2.5-flash"],
-    default_model: "gemini-2.5-flash",
+    models: ["gemini:gemini-2.5-flash"],
+    model_options: [
+      { id: "gemini:gemini-2.5-flash", model: "gemini-2.5-flash", provider: "gemini", provider_label: "Google Gemini" },
+    ],
+    default_model: "gemini:gemini-2.5-flash",
     llm_configured: true,
     general_knowledge_fallback: false,
     embedding_model: "gemini-embedding-2",

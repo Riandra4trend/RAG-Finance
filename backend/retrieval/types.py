@@ -1,14 +1,19 @@
 import uuid
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from backend.ingestion import status as st
+
+if TYPE_CHECKING:
+    from backend.retrieval.planner import QueryPlan
+    from backend.retrieval.query_understanding import QueryAnalysis
 
 
 @dataclass
 class RetrievalFilters:
-    domain: str
+    # Required by RetrievalService.retrieve; retrieve_question replaces it with the domain it resolves.
+    domain: str = ""
     sources: list[str] = field(default_factory=list)
     document_types: list[str] = field(default_factory=list)
     statuses: list[str] = field(default_factory=list)
@@ -62,6 +67,18 @@ class Candidate:
     keyword_score: float | None = None
     identifier_match: bool = False
     article_match: bool = False
+    # Found through a regulation the query planner proposed (not one the user named): lifted
+    # softly, but it neither passes the sufficiency gate on its own nor reports a missing regulation.
+    planned_match: bool = False
+    # The strictest full-text tier that matched ("all", "all_but_one", ...); None = no keyword hit.
+    keyword_tier: str | None = None
+    # Plan parts (PlanPart.id) whose searches found the chunk; empty = the whole question only.
+    parts: set[str] = field(default_factory=set)
+    # Per plan part: (list kind "vector" | "keyword", rank) in each of the part's searches that
+    # found the chunk; ranking.fuse scores every part's lists like the whole question's.
+    part_ranks: dict[str, list[tuple[str, int]]] = field(default_factory=dict)
+    # Per plan part: the full-text tier of the part's keyword search that found the chunk.
+    part_tiers: dict[str, str] = field(default_factory=dict)
     relevance: float = 0.0
     features: dict[str, float] = field(default_factory=dict)
     score: float = 0.0
@@ -140,3 +157,13 @@ class RetrievalResult:
     context_tokens: int
     trace: dict[str, Any]
     near_misses: list[Candidate] = field(default_factory=list)
+    # The analysis of the question in the domain searched (topics and synonyms are per domain).
+    analysis: "QueryAnalysis | None" = None
+    plan: "QueryPlan | None" = None
+    # Per plan part (PlanPart.id): does the evidence support it?
+    part_coverage: dict[str, bool] = field(default_factory=dict)
+    # The parts (their questions) no evidence supports.
+    gaps: list[str] = field(default_factory=list)
+    # The domain searched, and why (DOMAIN_REASONS in retrieval/service.py).
+    domain_used: str = ""
+    domain_reason: str = ""
