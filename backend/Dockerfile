@@ -1,6 +1,6 @@
 # Backend image: FastAPI + ingestion (with Tesseract OCR for scanned regulations).
 # Build context is the repository root:  docker build -f backend/Dockerfile .
-FROM python:3.12-slim AS base
+FROM python:3.15-slim AS base
 
 # The image has no root package.json: pass its version, e.g.
 #   docker build -f backend/Dockerfile --build-arg APP_VERSION="$(node -p "require('./package.json').version")" .
