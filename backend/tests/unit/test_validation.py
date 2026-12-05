@@ -94,7 +94,9 @@ def test_size_error_mentions_limit_and_action() -> None:
     error = info.value
     assert error.stage == "upload" and error.status_code == 422
     assert "2 MB limit" in error.message
-    assert error.suggested_action and "MAX_UPLOAD_MB" in error.suggested_action
+    # The action names the limit, never an environment variable (clients never see those).
+    assert error.suggested_action and "size limit" in error.suggested_action
+    assert "MAX_UPLOAD_MB" not in error.suggested_action
 
 
 def test_docx_zip_bomb_guard(monkeypatch: pytest.MonkeyPatch) -> None:

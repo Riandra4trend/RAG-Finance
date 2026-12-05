@@ -2,6 +2,7 @@ import { screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { CandidatesTable, featureColumns } from "@/components/observability/candidates-table";
+import { NOT_SET } from "@/lib/format";
 import { renderWithProviders } from "@/test/render";
 import type { TraceCandidate } from "@/types/api";
 
@@ -90,7 +91,7 @@ describe("CandidatesTable", () => {
     expect(second.getByText("0.400")).toBeInTheDocument();
     expect(second.getByText("0.417")).toBeInTheDocument();
     expect(second.getByText("Yes")).toBeInTheDocument();
-    expect(second.getAllByText("—").length).toBeGreaterThan(0);
+    expect(second.getAllByText(NOT_SET).length).toBeGreaterThan(0);
   });
 
   it("marks selected and cited chunks", () => {

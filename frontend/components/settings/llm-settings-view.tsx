@@ -9,6 +9,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/ui/states";
 import { useLlmSettings } from "@/hooks/use-api";
+import { SETTINGS_MESSAGE } from "@/lib/messages/settings";
 
 function Section({ title, description, children }: { title: string; description?: ReactNode; children: ReactNode }) {
   return (
@@ -55,9 +56,8 @@ export function LlmSettingsView() {
     <div className="space-y-8">
       {header}
       {data.can_store_keys ? null : (
-        <Notice tone="warning" title="API keys cannot be stored">
-          Set <code className="font-mono text-xs">SECRET_KEY</code> in .env to store API keys, then restart the backend.
-          Keys can still be tested.
+        <Notice tone="warning" title={SETTINGS_MESSAGE.KEY_STORAGE_UNAVAILABLE_TITLE}>
+          {SETTINGS_MESSAGE.KEY_STORAGE_UNAVAILABLE_BODY}
         </Notice>
       )}
 

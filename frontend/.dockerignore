@@ -1,6 +1,9 @@
 node_modules
 .next
+.open-next
+.wrangler
 coverage
 .env
 .env.*
 !.env.example
+.dev.vars*

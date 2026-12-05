@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { queryKeys } from "@/hooks/use-api";
 import { toApiError } from "@/lib/api/client";
 import { cancelJob, initializeIngestion, reindex, retryFailed, updateIngestion } from "@/lib/api/endpoints";
+import { toastError } from "@/lib/api/error-toast";
 import { conflictJobId, jobTypeLabel } from "@/lib/jobs";
 import type { IngestionRequest, Job, JobDetail } from "@/types/api";
 
@@ -36,7 +37,7 @@ export function useIngestionActions(onStarted: (jobId: string) => void) {
       refreshJobs();
       return;
     }
-    toast.error(apiError.message, { description: apiError.suggestedAction ?? undefined });
+    toastError(apiError);
   };
 
   return {
@@ -58,6 +59,6 @@ export function useCancelJob() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.jobs });
       toast.info("Cancellation requested. The job stops after the current document.");
     },
-    onError: (error) => toast.error(toApiError(error).message),
+    onError: (error) => toastError(error),
   });
 }

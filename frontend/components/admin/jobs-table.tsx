@@ -3,7 +3,7 @@ import { Eye } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ProcessingBadge } from "@/components/ui/status-badge";
 import { EmptyState } from "@/components/ui/states";
-import { elapsedMs, formatDateTime, formatDuration, formatNumber } from "@/lib/format";
+import { elapsedMs, formatDateTime, formatDuration, formatNumber, NOT_SET } from "@/lib/format";
 import { jobStageLabel, jobTypeLabel } from "@/lib/jobs";
 import { cn } from "@/lib/utils";
 import type { Job } from "@/types/api";
@@ -11,7 +11,7 @@ import type { Job } from "@/types/api";
 /** Run time without reading the clock: a running job is measured up to its last heartbeat. */
 function jobDuration(job: Job): string {
   const end = job.finished_at ?? job.heartbeat_at;
-  return end ? formatDuration(elapsedMs(job.started_at, end, 0)) : "—";
+  return end ? formatDuration(elapsedMs(job.started_at, end, 0)) : NOT_SET;
 }
 
 interface JobsTableProps {

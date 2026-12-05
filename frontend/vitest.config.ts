@@ -9,7 +9,7 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./vitest.setup.ts"],
     include: ["**/*.test.{ts,tsx}"],
-    exclude: ["node_modules/**", ".next/**"],
+    exclude: ["node_modules/**", ".next/**", ".open-next/**", ".wrangler/**"],
     css: false,
     restoreMocks: true,
     // The page tests render whole views in jsdom; on a busy machine (e.g. next to the backend

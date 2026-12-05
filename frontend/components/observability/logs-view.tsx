@@ -16,7 +16,7 @@ import { ProcessingBadge } from "@/components/ui/status-badge";
 import { EmptyState, ErrorState } from "@/components/ui/states";
 import { useConfig, useLogs } from "@/hooks/use-api";
 import { useUrlState } from "@/hooks/use-url-state";
-import { formatCost, formatDateTime, formatMs, formatNumber } from "@/lib/format";
+import { formatCost, formatDateTime, formatMs, formatNumber, NOT_SET } from "@/lib/format";
 import { processingStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
 
@@ -219,11 +219,11 @@ export function LogsView() {
                     <td className="whitespace-nowrap px-3 py-2.5">
                       <ProcessingBadge status={item.status} />
                     </td>
-                    <td className="px-3 py-2.5 text-xs">{yesNo(item.is_sufficient) ?? "—"}</td>
+                    <td className="px-3 py-2.5 text-xs">{yesNo(item.is_sufficient) ?? NOT_SET}</td>
                     <td className="px-3 py-2.5 text-right text-xs tabular-nums">{formatNumber(item.citation_count)}</td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-right text-xs tabular-nums">{formatMs(item.latency_ms)}</td>
                     <td className="max-w-[12rem] truncate px-3 py-2.5 text-xs" title={item.model ?? undefined}>
-                      {item.model ?? "—"}
+                      {item.model ?? NOT_SET}
                     </td>
                     <td className="px-3 py-2.5 text-right text-xs tabular-nums">{formatCost(item.estimated_cost)}</td>
                     <WarningsCell warnings={item.warnings ?? []} />

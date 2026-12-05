@@ -1,4 +1,5 @@
-import type { AnalysisEvent, AnswerMode, Citation, Message, PipelineStage } from "@/types/api";
+import { CHAT_MESSAGE } from "@/lib/messages/chat";
+import type { AnalysisEvent, AnswerMode, Citation, Message, PipelineStage, StreamErrorEvent } from "@/types/api";
 
 export type AssistantStatus = "streaming" | "complete" | "error" | "stopped";
 
@@ -6,6 +7,7 @@ export interface ThreadError {
   message: string;
   stage?: string | null;
   suggestedAction?: string | null;
+  requestId?: string | null;
 }
 
 export interface UserItem {
@@ -55,7 +57,7 @@ export interface LiveTurnView {
   answerMode: AnswerMode | null;
   answer: string;
   done: { warnings: string[]; unverified_references: string[]; model: string | null } | null;
-  error: { message: string; stage?: string | null; suggested_action?: string | null } | null;
+  error: Pick<StreamErrorEvent, "message" | "stage" | "suggested_action" | "request_id"> | null;
   status: "streaming" | "done" | "error" | "stopped";
 }
 
@@ -95,7 +97,7 @@ function fromMessage(message: Message): ThreadItem {
     status,
     error:
       status === "error"
-        ? { message: typeof meta.error === "string" && meta.error ? meta.error : "The answer could not be generated." }
+        ? { message: typeof meta.error === "string" && meta.error ? meta.error : CHAT_MESSAGE.ANSWER_FAILED }
         : null,
     domain: typeof meta.domain === "string" ? meta.domain : null,
     model: message.model,
@@ -146,7 +148,12 @@ export function buildThread(messages: Message[], turn: LiveTurnView | null): Thr
       unverifiedReferences: turn.done?.unverified_references ?? [],
       status,
       error: turn.error
-        ? { message: turn.error.message, stage: turn.error.stage, suggestedAction: turn.error.suggested_action }
+        ? {
+            message: turn.error.message,
+            stage: turn.error.stage,
+            suggestedAction: turn.error.suggested_action,
+            requestId: turn.error.request_id,
+          }
         : null,
       domain: turn.domain,
       model: turn.done?.model ?? null,

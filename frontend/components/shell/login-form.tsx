@@ -15,6 +15,7 @@ import { ErrorState } from "@/components/ui/states";
 import { queryKeys, useConfig } from "@/hooks/use-api";
 import { login } from "@/lib/api/endpoints";
 import { safeNextPath } from "@/lib/auth";
+import { LOGIN_MESSAGE } from "@/lib/messages/login";
 
 export function LoginForm() {
   const router = useRouter();
@@ -57,7 +58,7 @@ export function LoginForm() {
             <Skeleton className="h-9" />
           </div>
         ) : config.isError ? (
-          <ErrorState error={config.error} onRetry={() => void config.refetch()} title="Could not reach the server" />
+          <ErrorState error={config.error} onRetry={() => void config.refetch()} title={LOGIN_MESSAGE.CONFIG_FAILED} />
         ) : config.data && !config.data.auth_enabled ? (
           <div className="space-y-3 text-sm">
             <p className="text-muted-foreground">

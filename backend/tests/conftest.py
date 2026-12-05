@@ -243,6 +243,32 @@ def _reset_rate_limiter() -> None:
     rate_limiter._events.clear()
 
 
+@pytest.fixture
+def logging_state() -> Any:
+    """Restore the logging configuration a test changes (create_app / configure_logging)."""
+    import logging
+
+    from backend.logging import structured
+
+    root = logging.getLogger()
+    names = [
+        *structured.QUIET_LIBRARIES, *structured.SERVER_LOGGERS, structured.ACCESS_LOGGER, structured.SQL_ECHO_LOGGER,
+    ]
+    saved = {
+        name: (logger.level, logger.propagate, list(logger.handlers), logger.disabled)
+        for name, logger in ((name, logging.getLogger(name)) for name in names)
+    }
+    handlers, level = list(root.handlers), root.level
+    yield
+    root.handlers[:] = handlers
+    root.setLevel(level)
+    for name, (logger_level, propagate, logger_handlers, disabled) in saved.items():
+        logger = logging.getLogger(name)
+        logger.setLevel(logger_level)
+        logger.propagate, logger.handlers[:], logger.disabled = propagate, logger_handlers, disabled
+    structured._identity = None
+
+
 async def drain_background(*services: Any) -> None:
     """Wait for fire-and-forget tasks (conversation summaries) started by a service."""
     for service in services:

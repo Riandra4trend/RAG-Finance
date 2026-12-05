@@ -1,7 +1,6 @@
 """Alembic environment: runs migrations with the application's async engine settings."""
 
 import asyncio
-from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import pool
@@ -11,10 +10,13 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from backend.config.settings import get_settings
 from backend.db import models  # noqa: F401  (registers tables on the metadata)
 from backend.db.base import Base
+from backend.logging.structured import configure_logging
 
 config = context.config
-if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+# Migration logs go through the application's handler (JSON lines in production); a caller that
+# configured logging itself sets config.attributes["configure_logger"] = False.
+if config.attributes.get("configure_logger", True):
+    configure_logging(get_settings())
 
 # An explicit sqlalchemy.url (e.g. set by tests via Config.set_main_option) wins.
 if not config.get_main_option("sqlalchemy.url"):
@@ -45,6 +47,7 @@ async def run_async_migrations() -> None:
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        hide_parameters=True,
     )
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)

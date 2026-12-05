@@ -8,6 +8,7 @@ from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from backend.core import messages
 from backend.core.errors import NotFoundError
 from backend.db.models import Document, DocumentChunk, DocumentRelation, IngestionError, Source
 from backend.ingestion import status as st
@@ -100,7 +101,8 @@ def resource_dict(document: Document, source: Source, *, admin: bool = True) -> 
         "document_url": document.document_url,
         "language": document.language,
         "crawl_status": document.crawl_status,
-        "processing_error": document.processing_error,
+        # Operator detail (a provider's reply, a configuration name): administrators only.
+        "processing_error": document.processing_error if admin else None,
         "chunk_count": document.chunk_count,
         "version_count": document.version_count,
         "tags": tags if admin else {key: value for key, value in tags.items() if key not in ADMIN_ONLY_TAGS},
@@ -150,7 +152,7 @@ async def resource_detail(session: AsyncSession, document_id: uuid.UUID, *, admi
         Document, document_id, options=[selectinload(Document.source), selectinload(Document.versions)]
     )
     if document is None:
-        raise NotFoundError("Resource not found.")
+        raise NotFoundError(messages.RESOURCE_NOT_FOUND)
     data = resource_dict(document, document.source, admin=admin)
     outgoing = (
         await session.execute(select(DocumentRelation).where(DocumentRelation.document_id == document_id))

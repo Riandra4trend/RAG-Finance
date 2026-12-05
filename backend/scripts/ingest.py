@@ -51,7 +51,7 @@ async def main() -> None:
     settings = get_settings()
     if args.wait_for_quota:
         settings = settings.model_copy(update={"embedding_daily_quota_action": "wait"})
-    configure_logging(settings.log_level)
+    configure_logging(settings)
     database = get_database()
     llm = OpenRouterClient(settings, database=database)
     await llm.catalog()  # the keys added in Settings (LLM summaries use them)

@@ -9,8 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.auth.passwords import hash_password, verify_password
 from backend.config.settings import Settings
+from backend.core import error_codes as codes
+from backend.core import messages
 from backend.core.errors import AuthenticationError, ConflictError
 from backend.db.models import User, utcnow
+from backend.logging.redaction import mask_email
 
 logger = logging.getLogger(__name__)
 ROLES = ("admin", "user")
@@ -39,7 +42,7 @@ async def create_user(
         raise ValueError(f"Role must be one of {ROLES}")
     existing = await session.scalar(select(User).where(User.email == email))
     if existing is not None:
-        raise ConflictError("A user with this email already exists.")
+        raise ConflictError(messages.USER_EXISTS)
     user = User(email=email, name=name, password_hash=hash_password(password), role=role)
     session.add(user)
     await session.flush()
@@ -52,7 +55,7 @@ async def authenticate(session: AsyncSession, *, email: str, password: str) -> U
     stored = user.password_hash if user else "scrypt$16384$8$1$AAAAAAAAAAAAAAAAAAAAAA==$" + "A" * 88
     valid = verify_password(password, stored)
     if user is None or not valid or not user.is_active:
-        raise AuthenticationError("Invalid email or password.", code="invalid_credentials")
+        raise AuthenticationError(messages.INVALID_CREDENTIALS, code=codes.INVALID_CREDENTIALS)
     user.last_login_at = utcnow()
     return user
 
@@ -72,4 +75,4 @@ async def bootstrap_admin(session: AsyncSession, settings: Settings) -> None:
         name="Administrator",
     )
     await session.commit()
-    logger.info("bootstrap_admin_created", extra={"email": settings.bootstrap_admin_email})
+    logger.info("bootstrap_admin_created", extra={"email": mask_email(settings.bootstrap_admin_email)})

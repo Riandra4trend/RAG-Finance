@@ -53,6 +53,9 @@ from datetime import date
 from typing import Any, Literal
 
 from backend.config.settings import Settings
+from backend.core import error_codes as codes
+from backend.core import messages as messages_text
+from backend.core.error_mapping import MappedError, map_exception, with_request_id
 from backend.core.errors import AppError, NotFoundError
 from backend.db.models import Conversation, RetrievalLog, utcnow
 from backend.db.session import Database
@@ -63,6 +66,8 @@ from backend.llm.connections import ModelOption
 from backend.llm.exceptions import LlmError, UnknownModelError
 from backend.llm.openrouter import OpenRouterClient
 from backend.llm.providers import split_model_id
+from backend.logging.context import get_request_id
+from backend.logging.redaction import redact_text
 from backend.models.llm import ChatMessage, LlmUsage
 from backend.rag import prompts
 from backend.rag.citations import (
@@ -93,9 +98,11 @@ LOG_STATUS: dict[str, str] = {
 REASON_INSUFFICIENT = "insufficient_evidence"  # no part of the question passed the evidence gate
 REASON_NOT_RELEVANT = "evidence_not_relevant"  # the model found no evidence that answers the question
 REASON_PARTIAL = "partial_evidence"  # the evidence answers only part of it (hybrid)
-GENERAL_ANSWER_FAILED_WARNING = (
-    "Jawaban umum tidak dapat dibuat saat ini (layanan LLM tidak tersedia); coba lagi nanti."
-)
+GENERAL_ANSWER_FAILED_WARNING = messages_text.GENERAL_ANSWER_FAILED_WARNING
+CHAT_EVENT_ERROR = "error"
+CHAT_EVENT_DONE = "done"
+# The admin trace (retrieval_logs.error) keeps this much of a failure's own description.
+ADMIN_TRACE_CHARS = 2000
 # Output budget of the planner call (a JSON plan of at most a few parts).
 PLANNER_MAX_TOKENS = 400
 # Related regulations named to a general-knowledge answer (prompts.build_general_messages).
@@ -127,6 +134,23 @@ class ChatInput:
 class ChatEvent:
     event: str
     data: dict[str, Any]
+    # An ``error`` event's HTTP status (the non-streaming route raises it); never sent to the client.
+    status_code: int | None = None
+
+
+@dataclass
+class _Turn:
+    """The conversation a question belongs to, opened before anything is streamed."""
+
+    model: str | None
+    conversation_id: uuid.UUID
+    title: str
+    domain: str
+    question: str
+    user_message_id: uuid.UUID | None
+    history_rows: list[Any]
+    summary: str | None
+    requested_domain: str | None
 
 
 @dataclass(frozen=True)
@@ -182,9 +206,9 @@ class RagService:
             return await self.llm.resolve_model(requested)
         except UnknownModelError as exc:
             raise AppError(
-                f"Model '{requested}' is not enabled.",
-                code="model_not_allowed",
-                suggested_action="Choose one of the models listed by /api/config.",
+                messages_text.MODEL_NOT_ENABLED.format(model=requested),
+                code=codes.MODEL_NOT_ALLOWED,
+                suggested_action=messages_text.MODEL_NOT_ENABLED_ACTION,
             ) from exc
 
     # -- query planner -----------------------------------------------------------------------
@@ -223,7 +247,7 @@ class RagService:
         moved on to LLM_FALLBACK_MODELS, i.e. an answer model, after a 429 or 5xx), pauses the
         planner for PLANNER_COOLDOWN_SECONDS; while paused a call raises LlmError at once."""
         if self.planner_paused():
-            raise LlmError("The query planner is paused after a recent failure.")
+            raise LlmError(messages_text.LLM_PLANNER_PAUSED)
         model: str | None = None
 
         async def call() -> str:
@@ -251,6 +275,7 @@ class RagService:
         try:
             options = await self.llm.model_options()
         except Exception:  # no catalog: cannot tell
+            logger.warning("llm_catalog_lookup_failed", exc_info=True)
             return False
         return any(_same_model(option.id, reported) for option in options if option.id != model)
 
@@ -273,6 +298,7 @@ class RagService:
         try:
             catalog = await self.llm.catalog()
         except Exception:  # no catalog (a router without one, or its database is down)
+            logger.warning("llm_catalog_lookup_failed", exc_info=True)
             return None
         order = list(dict.fromkeys(item for item in (model or catalog.default_model, *catalog.fallback_models) if item))
         position = next(
@@ -386,11 +412,9 @@ class RagService:
             if text or undecided:
                 yield text, undecided
 
-    async def stream(self, request: ChatInput, *, user_id: uuid.UUID | None) -> AsyncIterator[ChatEvent]:
-        started = time.perf_counter()
-        stage_ms: dict[str, float] = {}
+    async def _open_turn(self, request: ChatInput, user_id: uuid.UUID | None) -> _Turn:
         if request.domain is not None and request.domain not in DOMAINS:
-            raise AppError(f"Unknown knowledge domain '{request.domain}'.", code="invalid_domain")
+            raise AppError(messages_text.UNKNOWN_DOMAIN.format(domain=request.domain), code=codes.INVALID_DOMAIN)
         model = await self.resolve_model(request.model)
 
         # -- conversation ------------------------------------------------------------------
@@ -412,7 +436,7 @@ class RagService:
             if request.regenerate:
                 previous_user = await conversation_store.delete_last_assistant(session, conversation.id)
                 if previous_user is None:
-                    raise NotFoundError("There is no question to regenerate in this conversation.")
+                    raise NotFoundError(messages_text.NO_QUESTION_TO_REGENERATE)
                 question = previous_user.content
             history_rows = await conversation_store.messages_for(session, conversation.id)
             if not request.regenerate:
@@ -435,6 +459,36 @@ class RagService:
                 question, conversation.domain if history_rows else None, self.settings.domain_routing_margin
             )
             await session.commit()
+        return _Turn(
+            model=model, conversation_id=conversation_id, title=conversation_title, domain=conversation_domain,
+            question=question, user_message_id=user_message_id, history_rows=history_rows, summary=summary,
+            requested_domain=requested_domain,
+        )
+
+    async def stream(
+        self, request: ChatInput, *, user_id: uuid.UUID | None, is_admin: bool = False
+    ) -> AsyncIterator[ChatEvent]:
+        """The chat events of one question.
+
+        Request errors (AppError: an unknown domain or model, another user's conversation) raise
+        before the first event, so a caller can answer them with their HTTP status. Any other
+        failure ends the stream with an ``error`` event: a fixed code and message (never the
+        exception's or the provider's text; no Settings or API-key hint unless ``is_admin``) and
+        the request id. The cause goes to the log and the admin trace (retrieval_logs.error)."""
+        started = time.perf_counter()
+        stage_ms: dict[str, float] = {}
+        try:
+            turn = await self._open_turn(request, user_id)
+        except AppError:
+            raise
+        except Exception as exc:  # the database is down, ...: an error event, never a cut-off stream
+            logger.exception("rag_request_failed", extra={"stage": "conversation"})
+            yield _error_event(map_exception(exc, is_admin=is_admin))
+            return
+        model, question, conversation_id = turn.model, turn.question, turn.conversation_id
+        conversation_title, conversation_domain = turn.title, turn.domain
+        user_message_id, history_rows, summary = turn.user_message_id, turn.history_rows, turn.summary
+        requested_domain = turn.requested_domain
 
         assistant_id = uuid.uuid4()
         log_id = uuid.uuid4()
@@ -461,7 +515,7 @@ class RagService:
         mode_reason: str | None = None
         try:
             # -- understanding ---------------------------------------------------------------
-            yield ChatEvent("status", {"stage": "understanding", "message": "Memahami pertanyaan"})
+            yield ChatEvent("status", {"stage": "understanding", "message": messages_text.STATUS_UNDERSTANDING})
             mark = time.perf_counter()
             history = self.memory.history_messages(history_rows)
             planner_mode = self.settings.query_planner_mode
@@ -482,7 +536,7 @@ class RagService:
             stage_ms["understanding_ms"] = _ms(mark)
 
             # -- query plan + domain routing + retrieval ---------------------------------------
-            yield ChatEvent("status", {"stage": "retrieving", "message": "Mencari sumber resmi"})
+            yield ChatEvent("status", {"stage": "retrieving", "message": messages_text.STATUS_RETRIEVING})
             mark = time.perf_counter()
             retrieval = await self.retrieval.retrieve_question(
                 question,
@@ -548,7 +602,7 @@ class RagService:
 
             if supported:
                 # -- cited generation: grounded, hybrid, or a general answer on the same stream ----
-                yield ChatEvent("status", {"stage": "generating", "message": "Menyusun jawaban"})
+                yield ChatEvent("status", {"stage": "generating", "message": messages_text.STATUS_GENERATING})
                 mark = time.perf_counter()
                 messages = self._cited_messages(question, analysis, retrieval, history, summary, today, policy)
                 tag = RelevanceFilter() if policy.relevance_tag else None
@@ -598,7 +652,7 @@ class RagService:
                 # -- general-knowledge answer (GENERAL_KNOWLEDGE_FALLBACK=true) -------------------
                 answer_mode = "general"  # also how a stopped or failed partial answer is saved
                 yield ChatEvent("answer_mode", {"mode": "general", "reason": mode_reason})
-                yield ChatEvent("status", {"stage": "generating", "message": "Menyusun jawaban umum"})
+                yield ChatEvent("status", {"stage": "generating", "message": messages_text.STATUS_GENERATING_GENERAL})
                 mark = time.perf_counter()
                 notice = general_notice()
                 messages = self._general_messages(question, analysis, retrieval, history, summary, today, policy)
@@ -659,7 +713,7 @@ class RagService:
                 check = validate_answer(text, [], is_no_answer=True)
 
             # -- validation ------------------------------------------------------------------
-            yield ChatEvent("status", {"stage": "validating", "message": "Memvalidasi rujukan"})
+            yield ChatEvent("status", {"stage": "validating", "message": messages_text.STATUS_VALIDATING})
             assert check is not None
             near_misses = list(retrieval.near_misses)
             citations: list[dict[str, Any]] = []
@@ -672,9 +726,8 @@ class RagService:
             # Only a domain kept as asked can be the wrong one: a routed question already went where its words point.
             kept_as_asked = domain_reason in (REASON_REQUESTED, REASON_CONVERSATION)
             if kept_as_asked and analysis.suggested_domain and retrieval.is_sufficient and answer_mode != "general":
-                warnings.append(
-                    f"Pertanyaan ini mungkin lebih sesuai untuk domain {DOMAINS[analysis.suggested_domain].label}."
-                )
+                other_domain_label = DOMAINS[analysis.suggested_domain].label
+                warnings.append(messages_text.OTHER_DOMAIN_WARNING.format(domain=other_domain_label))
             # The model name as the provider knows it ("gemini-3.6-flash"), also the LLM_PRICING key.
             model_used = split_model_id(answered_by or model)[1] if llm_used and (answered_by or model) else None
             cost = self._cost(model_used, usage) if model_used else None
@@ -722,7 +775,7 @@ class RagService:
                 answer_mode=answer_mode,
             )
             yield ChatEvent(
-                "done",
+                CHAT_EVENT_DONE,
                 {
                     "conversation_id": str(conversation_id),
                     "message_id": str(assistant_id),
@@ -748,7 +801,7 @@ class RagService:
             task = asyncio.create_task(
                 self._persist_failure(
                     conversation_id, assistant_id, log_id, user_id, question, partial,
-                    "stopped", "Generation stopped by the user.", domain_used, model, analysis, retrieval,
+                    "stopped", messages_text.GENERATION_STOPPED, domain_used, model, analysis, retrieval,
                     _ms(started), answer_mode,
                 )
             )
@@ -756,13 +809,17 @@ class RagService:
             task.add_done_callback(self._background.discard)
             raise
         except Exception as exc:
-            logger.exception("rag_request_failed", extra={"conversation_id": str(conversation_id)})
-            error = _describe(exc)
+            mapped = map_exception(exc, is_admin=is_admin)
+            logger.exception(
+                "rag_request_failed",
+                extra={"conversation_id": str(conversation_id), "code": mapped.code, "detail": _provider_detail(exc)},
+            )
             await self._persist_failure(
                 conversation_id, assistant_id, log_id, user_id, question, "".join(answer_parts).strip(),
-                "error", error["message"], domain_used, model, analysis, retrieval, _ms(started), answer_mode,
+                "error", mapped.message, domain_used, model, analysis, retrieval, _ms(started), answer_mode,
+                detail=_admin_detail(exc),
             )
-            yield ChatEvent("error", error)
+            yield _error_event(mapped)
 
     # -- persistence ---------------------------------------------------------------------
 
@@ -864,12 +921,16 @@ class RagService:
         status: str,
         message: str,
         domain: str,
-        model: str,
-        analysis,  # type: ignore[no-untyped-def]
+        model: str | None,
+        analysis: QueryAnalysis | None,
         retrieval: RetrievalResult | None,
         latency: float,
         answer_mode: AnswerMode = "grounded",
+        *,
+        detail: str | None = None,
     ) -> None:
+        """Save a stopped or failed turn: ``message`` is what the user sees again with the message,
+        ``detail`` (default ``message``) what the admin trace keeps."""
         try:
             async with self.database.session() as session:
                 conversation = await session.get(Conversation, conversation_id)
@@ -892,7 +953,7 @@ class RagService:
                         answer=partial or None,
                         is_sufficient=retrieval.is_sufficient if retrieval else None,
                         status="error" if status == "error" else "stopped",
-                        error=message,
+                        error=detail or message,
                         created_at=utcnow(),
                     )
                 )
@@ -1033,7 +1094,7 @@ def _anchors(retrieval: RetrievalResult) -> list[str]:
 
 def _title_line(candidate: Candidate) -> str:
     number, title = candidate.document_number, candidate.title
-    line = f"{number} — {title}" if number and number not in title else title
+    line = f"{number}, {title}" if number and number not in title else title
     return f"{line} ({st.label(candidate.status)})" if candidate.is_historical else line
 
 
@@ -1097,22 +1158,22 @@ def _add_usage(first: LlmUsage | None, second: LlmUsage | None) -> LlmUsage | No
     )
 
 
-def _describe(exc: Exception) -> dict[str, Any]:
-    if isinstance(exc, AppError):
-        return exc.to_payload()
-    if isinstance(exc, LlmError):
-        return {
-            "code": "llm_unavailable",
-            "message": str(exc),
-            "stage": "generation",
-            "suggested_action": "Check the API key in Settings and the selected model, then retry.",
-        }
-    return {
-        "code": "internal_error",
-        "message": "The answer could not be generated because of an unexpected error.",
-        "stage": "rag",
-        "suggested_action": "Retry. If it persists, check the server logs (retrieval log id in the admin view).",
-    }
+def _error_event(mapped: MappedError) -> ChatEvent:
+    payload = with_request_id(mapped.payload, get_request_id())
+    return ChatEvent(CHAT_EVENT_ERROR, payload, status_code=mapped.status_code)
+
+
+def _provider_detail(exc: BaseException) -> str | None:
+    """What an LLM provider or the transport said (LlmError.detail), for the log line."""
+    detail = getattr(exc, "detail", None)
+    return str(detail)[:ADMIN_TRACE_CHARS] if detail else None
+
+
+def _admin_detail(exc: BaseException) -> str:
+    """A failure as the admin trace keeps it: the exception and what the provider said, redacted."""
+    detail = _provider_detail(exc)
+    text = f"{type(exc).__name__}: {exc}" + (f" | {detail}" if detail else "")
+    return redact_text(text)[:ADMIN_TRACE_CHARS]
 
 
 def _likely_domain(question: str, margin: int) -> str:

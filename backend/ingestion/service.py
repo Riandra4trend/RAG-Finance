@@ -36,6 +36,8 @@ from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from backend.config.settings import Settings
+from backend.core import error_codes as codes
+from backend.core import messages
 from backend.core.errors import AppError, ConflictError, NotFoundError
 from backend.db.models import Document, IngestionJob, Source, utcnow
 from backend.db.session import Database
@@ -116,7 +118,7 @@ class JobTracker:
         async with self.database.session() as session:
             job = await session.get(IngestionJob, self.job_id)
             if job is None:
-                raise NotFoundError("Ingestion job not found.")
+                raise NotFoundError(messages.JOB_NOT_FOUND)
             job.status = "running"
             job.stage = "starting"
             job.started_at = utcnow()
@@ -251,7 +253,7 @@ class IngestionService:
         self, job_type: str, *, params: dict[str, Any] | None = None, requested_by: uuid.UUID | None = None
     ) -> IngestionJob:
         if job_type not in JOB_TYPES:
-            raise AppError(f"Unknown job type '{job_type}'.", code="invalid_job_type")
+            raise AppError(messages.UNKNOWN_JOB_TYPE.format(job_type=job_type), code=codes.INVALID_JOB_TYPE)
         # A job whose server stopped (stale heartbeat) must not block new jobs forever.
         await self.mark_interrupted_jobs(at_startup=False)
         async with self.database.session() as session:
@@ -260,9 +262,9 @@ class IngestionService:
             )
             if active is not None:
                 raise ConflictError(
-                    "Another ingestion job is already running.",
+                    messages.JOB_ALREADY_RUNNING,
                     details={"job_id": str(active.id), "job_type": active.job_type},
-                    suggested_action="Wait for it to finish or cancel it first.",
+                    suggested_action=messages.JOB_ALREADY_RUNNING_ACTION,
                 )
             job = IngestionJob(
                 job_type=job_type,
@@ -276,7 +278,7 @@ class IngestionService:
             try:
                 await session.commit()
             except IntegrityError as exc:  # raced with another worker
-                raise ConflictError("Another ingestion job is already running.") from exc
+                raise ConflictError(messages.JOB_ALREADY_RUNNING) from exc
             return job
 
     def start_in_background(self, job_id: uuid.UUID) -> None:
@@ -288,7 +290,7 @@ class IngestionService:
         async with self.database.session() as session:
             job = await session.get(IngestionJob, job_id)
             if job is None:
-                raise NotFoundError("Ingestion job not found.")
+                raise NotFoundError(messages.JOB_NOT_FOUND)
             if job.status in ACTIVE_STATUSES:
                 job.cancel_requested = True
                 await session.commit()
@@ -385,7 +387,7 @@ class IngestionService:
                                 session, job_id=job.id, document_id=None, source_key=definition.key,
                                 stage=getattr(exc, "stage", None) or "discover",
                                 error_type=getattr(exc, "code", type(exc).__name__),
-                                message=getattr(exc, "message", str(exc)),
+                                message=_recorded_message(exc),
                                 suggested_action=getattr(exc, "suggested_action", None),
                                 url=definition.base_url,
                             )
@@ -456,7 +458,7 @@ class IngestionService:
                 await tracker.finish("completed")
         except Exception as exc:
             logger.exception("ingestion_job_failed", extra={"job_id": str(job_id)})
-            message = exc.message if isinstance(exc, AppError) else f"{type(exc).__name__}: {exc}"
+            message = _recorded_message(exc)
             try:
                 await tracker.finish("failed", error=message)
             except Exception:
@@ -510,7 +512,7 @@ class IngestionService:
                 await self._upsert_batch(batch, source, definition, tracker)
         except Exception as exc:  # discovery failure must not stop other sources
             discovery_error = exc
-            logger.warning("discovery_failed", extra={"source": definition.key, "error": str(exc)})
+            logger.warning("discovery_failed", extra={"source": definition.key, "error": str(exc)}, exc_info=True)
             async with self.database.session() as session:
                 await repository.record_error(
                     session,
@@ -519,9 +521,8 @@ class IngestionService:
                     source_key=definition.key,
                     stage="discover",
                     error_type=getattr(exc, "code", type(exc).__name__),
-                    message=getattr(exc, "message", str(exc)),
-                    suggested_action=getattr(exc, "suggested_action", None)
-                    or "Check that the official source website is reachable, then retry.",
+                    message=_recorded_message(exc),
+                    suggested_action=getattr(exc, "suggested_action", None) or messages.SOURCE_UNREACHABLE_ACTION,
                     url=definition.base_url,
                 )
                 await session.commit()
@@ -791,3 +792,11 @@ class IngestionService:
                     details=outcome.error.details,
                 )
                 await session.commit()
+
+
+def _recorded_message(exc: BaseException) -> str:
+    """What an ingestion error record or a failed job shows the administrator: an AppError's own
+    message, else the exception type only (its text may carry URLs or SQL; it is in the log)."""
+    if isinstance(exc, AppError):
+        return exc.message
+    return messages.INGESTION_UNEXPECTED_ERROR.format(error_type=type(exc).__name__)

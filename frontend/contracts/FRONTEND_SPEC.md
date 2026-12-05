@@ -1,4 +1,4 @@
-# Frontend specification — Finance & Tax Regulatory Research
+# Frontend specification: Finance & Tax Regulatory Research
 
 The frontend is the UI of an **Indonesian regulatory knowledge retrieval and research
 system** (Bank Indonesia, OJK, SIKePO, DJP tax regulations). It is *not* a generic AI
@@ -9,9 +9,9 @@ the official source (document, article/Pasal, page).
 ## 1. Stack (keep; pin exact versions)
 
 Next.js 16 App Router (`16.2.10`), React `19.2.x`, TypeScript strict, Tailwind CSS `3.4.x`
-(stay on v3 — `tailwind.config.ts` + `postcss.config.mjs` already exist), TanStack Query 5,
+(stay on v3: `tailwind.config.ts` + `postcss.config.mjs` already exist), TanStack Query 5,
 framer-motion 12, lucide-react, react-markdown 10 + remark-gfm 4 + rehype-highlight 7,
-next-themes. `package.json` currently uses `"latest"` everywhere — replace with the exact
+next-themes. `package.json` currently uses `"latest"` everywhere; replace it with the exact
 installed versions (read them from `node_modules/<pkg>/package.json`) so builds are
 reproducible. Small, well-known additions are allowed where they add real value
 (e.g. `@radix-ui/react-dialog`, `@radix-ui/react-dropdown-menu`, `@radix-ui/react-tooltip`,
@@ -19,20 +19,25 @@ reproducible. Small, well-known additions are allowed where they add real value
 `@testing-library/jest-dom`, `jsdom`, `@vitejs/plugin-react`.
 
 No `rehype-raw`, no `dangerouslySetInnerHTML` with API content. Never put secrets in the
-frontend; the only env var is `NEXT_PUBLIC_API_BASE_URL`.
+frontend; the env vars are `NEXT_PUBLIC_API_BASE_URL` (inlined at build time) and the optional
+`NEXT_PUBLIC_LOG_LEVEL`.
 
 ## 2. API contract
 
 * Machine-readable contract: `frontend/contracts/openapi.json` (generated from the backend).
   Generate/handwrite TypeScript types in `frontend/types/api.ts` that match it exactly.
-* Base URL: `process.env.NEXT_PUBLIC_API_BASE_URL` (default `http://localhost:8000`); all
+* Base URL: `process.env.NEXT_PUBLIC_API_BASE_URL` (`http://localhost:8000` in development,
+  `https://rag-api.weaveward.com` in production; a production build fails without an https URL); all
   endpoints are under `/api` (e.g. `GET {base}/api/config`).
 * Every request: `credentials: "include"` (session is an HttpOnly cookie set by
   `POST /api/auth/login`). JSON bodies with `Content-Type: application/json`.
 * Error envelope for every non-2xx response:
   `{"error": {"code": str, "message": str, "stage"?: str, "suggested_action"?: str, "details"?: object, "request_id"?: str}}`.
   Show `message`, and when present `stage` and `suggested_action` (e.g. "Stage: PDF text
-  extraction · Suggested action: Retry processing or enable OCR"). Never show a bare "500".
+  extraction · Suggested action: Retry processing or enable OCR"), the field list of a `422`
+  validation error, and for a `5xx` the `request_id` as "Reference: <id>" so it can be quoted to an
+  administrator. Never show a bare "500", a raw exception or the API base URL. A request that gets no
+  response says whether the browser is offline or the server cannot be reached.
 * `401` → go to `/login?next=<path>` unless `GET /api/config` returns `auth_enabled: false`
   (local development: every request is a local admin; hide login/logout UI).
 * `403` on admin endpoints → "Administrator access required" state.
@@ -82,13 +87,13 @@ Array query params repeat the key: `source=bi_jdih&source=sikepo`.
 ### Chat streaming protocol (`POST /api/chat/stream`)
 
 Request body: `{message, domain?: "finance"|"tax", conversation_id?, model?, regenerate?: bool, sources?: string[], document_types?: string[], statuses?: string[]}`.
-**Omit `domain` (or send null) for automatic routing** — the default ("Otomatis"): the server
+**Omit `domain` (or send null) for automatic routing**, the default ("Otomatis"): the server
 searches the domain the question's words point to (on a tie it searches both and keeps the
 better result; a follow-up in a conversation with earlier turns keeps its conversation's
 domain) and names it in the `domain` event. A domain the request names is honoured unless it
 has no evidence while the question clearly belongs to the other domain (then `reason:
 "rerouted"`).
-For **regenerate** send `{conversation_id, domain?, regenerate: true, message: ""}` — the
+For **regenerate** send `{conversation_id, domain?, regenerate: true, message: ""}`: the
 server deletes the last assistant message and answers the last user message again.
 
 Response: `text/event-stream`. Use `fetch` + `ReadableStream` (EventSource cannot POST) with
@@ -96,15 +101,15 @@ an `AbortController` for **Stop generating**. Events (each `event: <name>` + one
 
 | event | data |
 |---|---|
-| `conversation` | `{conversation_id, title, user_message_id, assistant_message_id, domain, model}` — first event; for a new chat, put the id in the URL (`/c/{id}`) **without interrupting the stream**. `domain` is provisional (the conversation's, or for a new chat the likely one) |
+| `conversation` | `{conversation_id, title, user_message_id, assistant_message_id, domain, model}`: first event; for a new chat, put the id in the URL (`/c/{id}`) **without interrupting the stream**. `domain` is provisional (the conversation's, or for a new chat the likely one) |
 | `status` | `{stage: "understanding"\|"retrieving"\|"generating"\|"validating", message}` (Indonesian labels) |
-| `domain` | `{requested: string\|null, used, reason: "requested"\|"conversation"\|"hints"\|"compared"\|"default"\|"rerouted"}` — after retrieval: the domain actually searched; show it on the answer ("Searched Tax / Perpajakan") |
-| `analysis` | `{intent, temporal_mode: "current"\|"historical", retrieval_query, rewritten, regulations[], articles[], suggested_domain}` — the analysis in the domain used (sent after `domain`) |
-| `sources` | `{sources: Citation[], is_sufficient: bool, near_misses: Citation[]}` — evidence before generation |
-| `answer_mode` | `{mode: "hybrid"\|"general"\|"no_answer", reason: "insufficient_evidence"\|"evidence_not_relevant"\|"partial_evidence"}` — **discard any text streamed so far**, then append the following tokens (a general answer can replace a streamed refusal). Usually before the text; may be repeated (e.g. a general answer retried on a fallback model after its stream broke off). A hybrid answer may be announced only by `done` |
-| `token` | `{text}` — append to the answer |
-| `done` | `{conversation_id, message_id, domain, answer, answer_mode: "grounded"\|"hybrid"\|"general"\|"no_answer", citations: Citation[], warnings: string[], unverified_references: string[], is_sufficient, near_misses, model, usage, cost, latency_ms, retrieval_log_id}` — **replace** the streamed text with `answer` (the server removes invalid citation markers); `answer_mode` is final |
-| `error` | `{code, message, stage?, suggested_action?}` — e.g. `llm_unavailable` when no provider has an API key (keys are entered only in Settings) |
+| `domain` | `{requested: string\|null, used, reason: "requested"\|"conversation"\|"hints"\|"compared"\|"default"\|"rerouted"}`. After retrieval: the domain actually searched; show it on the answer ("Searched Tax / Perpajakan") |
+| `analysis` | `{intent, temporal_mode: "current"\|"historical", retrieval_query, rewritten, regulations[], articles[], suggested_domain}`: the analysis in the domain used (sent after `domain`) |
+| `sources` | `{sources: Citation[], is_sufficient: bool, near_misses: Citation[]}`: evidence before generation |
+| `answer_mode` | `{mode: "hybrid"\|"general"\|"no_answer", reason: "insufficient_evidence"\|"evidence_not_relevant"\|"partial_evidence"}`: **discard any text streamed so far**, then append the following tokens (a general answer can replace a streamed refusal). Usually before the text; may be repeated (e.g. a general answer retried on a fallback model after its stream broke off). A hybrid answer may be announced only by `done` |
+| `token` | `{text}`: append to the answer |
+| `done` | `{conversation_id, message_id, domain, answer, answer_mode: "grounded"\|"hybrid"\|"general"\|"no_answer", citations: Citation[], warnings: string[], unverified_references: string[], is_sufficient, near_misses, model, usage, cost, latency_ms, retrieval_log_id}`: **replace** the streamed text with `answer` (the server removes invalid citation markers); `answer_mode` is final |
+| `error` | `{code, message, stage?, suggested_action?, request_id}`: ends the stream, e.g. `llm_not_configured` when no provider has an API key (keys are entered only in Settings) or `llm_unavailable` when the providers fail. Show `request_id` as the reference; when it is missing, use the stream response's `X-Request-ID` header |
 
 **Answer modes**: `done.answer_mode` (stored as `meta.answer_mode` + `meta.answer_mode_reason`
 on assistant messages; for older messages without it, derive `no_answer` from
@@ -114,25 +119,25 @@ messages also carry `meta.domain` + `meta.domain_reason` (the domain searched), 
 (the server's notice of a general answer, else null), `meta.part_coverage` and `meta.gaps`
 (the parts of the question the evidence did not support).
 
-* `grounded` — default rendering: cited answer, citation chips, Sources panel.
-* `hybrid` — only when `GENERAL_KNOWLEDGE_FALLBACK=true` (and `ANSWER_HYBRID_MODE`, on by
+* `grounded`, the default rendering: cited answer, citation chips, Sources panel
+* `hybrid`, only when `GENERAL_KNOWLEDGE_FALLBACK=true` (and `ANSWER_HYBRID_MODE`, on by
   default): a cited answer for the parts the evidence supports, ending with a
   "### Pengetahuan umum (belum diverifikasi)" section for the rest (no `[n]` there;
   `unverified_references` lists the regulations it names). Render like `grounded` (citation
   chips, Sources panel) plus a badge "Sebagian dari sumber resmi, sebagian pengetahuan umum"
-  and a short note that the labelled section is unverified general knowledge.
-* `no_answer` — the answer starts with "Saya belum menemukan dasar hukum yang cukup…": either
+  and a short note that the labelled section is unverified general knowledge
+* `no_answer`: the answer starts with "Saya belum menemukan dasar hukum yang cukup…", either
   the deterministic no-evidence answer (no LLM call) or the model's own refusal while
   `is_sufficient` is true. Render it distinctly (not as an error, no missing-citation warning)
-  and show `near_misses` as "Closest sources found (may not answer the question)".
-* `general` — only when `GENERAL_KNOWLEDGE_FALLBACK=true` (`/api/config`
+  and show `near_misses` as "Closest sources found (may not answer the question)"
+* `general`: only when `GENERAL_KNOWLEDGE_FALLBACK=true` (`/api/config`
   `general_knowledge_fallback`). The answer starts with a server-added blockquote whose first
-  line is "**Jawaban umum — belum diverifikasi dengan dokumen resmi yang terindeks.**"; it has
+  line is "**Jawaban umum: belum diverifikasi dengan dokumen resmi yang terindeks.**"; it has
   no `[n]` markers, `citations` is empty and `unverified_references` lists the regulations it
   names. Show an amber banner "General answer, not verified against the indexed official
   documents" (with the regulations to check), a "General answer · unverified" badge, and
   `near_misses` as "Closest sources found (not used by the general answer)". Never style the
-  missing citations as a warning.
+  missing citations as a warning
 
 ### Citation object
 
@@ -183,7 +188,7 @@ A persistent **workspace shell** (`app/(workspace)/layout.tsx`): left sidebar wi
 "New chat", conversation history (rename / delete via menu, grouped Today/Previous 7
 days/Older), primary nav (Chat, Resources, Search, Admin for admins), user menu + theme
 toggle; mobile: sidebar becomes a drawer. Chat state (including an in-flight stream) must
-survive the URL change from `/` to `/c/{id}` — keep the streaming controller in a React
+survive the URL change from `/` to `/c/{id}`: keep the streaming controller in a React
 context/store provided by the workspace layout (not inside the page component).
 
 ## 4. Chat UX requirements
@@ -195,7 +200,7 @@ source preview (full chunk text, location, page, status, relations, open-officia
 button), conversation history, rename/delete/new, loading skeletons, retry on error,
 regenerate, copy (see below), feedback (thumbs up/down + optional comment), suggested questions
 per domain (from `/api/config`; with "Otomatis" a mix of every domain's), **domain selector**
-("Otomatis" — the default, sends no domain — vs Finance / Keuangan vs Tax / Perpajakan; show
+("Otomatis", the default that sends no domain, vs Finance / Keuangan vs Tax / Perpajakan; show
 clearly which domain an answer searched, from the `domain` event / `meta.domain`; opening a
 conversation resets it to "Otomatis", which keeps follow-ups in the conversation's domain;
 picking a domain mid-conversation is allowed and applies to the next question),
@@ -264,7 +269,8 @@ question bubble; auto-scroll pauses while the reader selects text in the transcr
   Cannot decrypt – re-enter key) with `status_message`, "Get an API key" (`key_url`), Save and
   Delete (confirmation). "Add provider" appends an unsaved row for the first provider without a
   key; several keys per provider are allowed (key rotation). Unsaved rows can be discarded.
-  When `can_store_keys` is false, saving is disabled: "Set SECRET_KEY in .env to store API keys".
+  When `can_store_keys` is false, saving is disabled and the page asks the operator to configure the
+  server's secret key (the UI never names environment variables)
 * **Default model & fallbacks**: default chat model (grouped select, or automatic) and an
   ordered fallback list (add from a grouped select, move up/down, remove), saved with
   `PUT /preferences`.

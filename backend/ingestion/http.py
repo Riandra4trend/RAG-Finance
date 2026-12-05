@@ -23,6 +23,8 @@ from urllib.robotparser import RobotFileParser
 import httpx
 
 from backend.config.settings import Settings
+from backend.core import error_codes as codes
+from backend.core import messages
 from backend.core.errors import ProcessingError
 
 logger = logging.getLogger(__name__)
@@ -135,7 +137,7 @@ class PoliteHttpClient:
     ) -> FetchedResponse:
         max_bytes = max_bytes or self.settings.max_download_mb * 1024 * 1024
         attempts = max(1, self.settings.crawler_max_retries)
-        last_error: Exception | None = None
+        last_error: _Retryable | None = None
         for attempt in range(1, attempts + 1):
             try:
                 return await self._request_once(
@@ -149,13 +151,18 @@ class PoliteHttpClient:
                 delay = min(30.0, (2 ** attempt) + random.uniform(0, 1))
                 logger.warning(
                     "http_retry",
-                    extra={"url": url, "attempt": attempt, "delay_seconds": round(delay, 1), "error": str(exc)},
+                    extra={
+                        "url": url, "attempt": attempt, "delay_seconds": round(delay, 1), "error": str(exc),
+                        "detail": exc.detail,
+                    },
                 )
                 await asyncio.sleep(delay)
+        if last_error is not None:
+            logger.warning("http_request_failed", extra={"url": url, "attempts": attempts, "detail": last_error.detail})
         raise ProcessingError(
-            f"Request to {url} failed after {attempts} attempts: {last_error}",
+            messages.CRAWL_REQUEST_FAILED.format(url=url, attempts=attempts, reason=last_error),
             stage=stage,
-            code="http_error",
+            code=codes.HTTP_ERROR,
             details={"url": url},
         )
 
@@ -184,27 +191,29 @@ class PoliteHttpClient:
                     if response.status_code in {301, 302, 303, 307, 308}:
                         location = response.headers.get("location")
                         if not location:
-                            raise ProcessingError(f"Redirect without location from {current_url}", stage=stage)
+                            raise ProcessingError(
+                                messages.CRAWL_REDIRECT_WITHOUT_LOCATION.format(url=current_url), stage=stage
+                            )
                         current_url = urljoin(current_url, location)
                         if response.status_code in {301, 302, 303}:
                             current_method, current_data = "GET", None
                         params = None
                         continue
                     if response.status_code in RETRYABLE_STATUS:
-                        raise _Retryable(f"HTTP {response.status_code}")
+                        raise _Retryable(messages.CRAWL_HTTP_STATUS_REASON.format(status=response.status_code))
                     if response.status_code >= 400 and response.status_code not in (allow_statuses or set()):
                         raise ProcessingError(
-                            f"{current_url} returned HTTP {response.status_code}.",
+                            messages.CRAWL_HTTP_STATUS.format(url=current_url, status=response.status_code),
                             stage=stage,
-                            code="http_status",
+                            code=codes.HTTP_STATUS,
                             details={"url": current_url, "status_code": response.status_code},
                         )
                     declared = response.headers.get("content-length")
                     if declared and declared.isdigit() and int(declared) > max_bytes:
                         raise ProcessingError(
-                            f"{current_url} is larger than the {max_bytes // 1_048_576} MB download limit.",
+                            messages.CRAWL_DOWNLOAD_TOO_LARGE.format(url=current_url, limit_mb=max_bytes // 1_048_576),
                             stage=stage,
-                            code="file_too_large",
+                            code=codes.FILE_TOO_LARGE,
                         )
                     chunks: list[bytes] = []
                     size = 0
@@ -212,9 +221,11 @@ class PoliteHttpClient:
                         size += len(chunk)
                         if size > max_bytes:
                             raise ProcessingError(
-                                f"{current_url} exceeded the {max_bytes // 1_048_576} MB download limit.",
+                                messages.CRAWL_DOWNLOAD_EXCEEDED.format(
+                                    url=current_url, limit_mb=max_bytes // 1_048_576
+                                ),
                                 stage=stage,
-                                code="file_too_large",
+                                code=codes.FILE_TOO_LARGE,
                             )
                         chunks.append(chunk)
                     return FetchedResponse(
@@ -224,8 +235,8 @@ class PoliteHttpClient:
                         headers={key.lower(): value for key, value in response.headers.items()},
                     )
             except (httpx.TimeoutException, httpx.TransportError) as exc:
-                raise _Retryable(f"{type(exc).__name__}: {exc}") from exc
-        raise ProcessingError(f"Too many redirects for {url}", stage=stage, code="redirect_loop")
+                raise _Retryable(type(exc).__name__, detail=str(exc)) from exc
+        raise ProcessingError(messages.CRAWL_TOO_MANY_REDIRECTS.format(url=url), stage=stage, code=codes.REDIRECT_LOOP)
 
     # -- politeness & safety ------------------------------------------------------------
 
@@ -242,15 +253,15 @@ class PoliteHttpClient:
     async def _ensure_allowed(self, url: str, stage: str) -> None:
         parsed = urlparse(url)
         if parsed.scheme not in {"http", "https"}:
-            raise ProcessingError(f"Refusing non-HTTP URL: {url}", stage=stage, code="unsafe_url")
+            raise ProcessingError(messages.CRAWL_NON_HTTP_URL.format(url=url), stage=stage, code=codes.UNSAFE_URL)
         host = (parsed.hostname or "").lower()
         if self.allowed_hosts and not any(
             host == allowed or host.endswith(f".{allowed}") for allowed in self.allowed_hosts
         ):
             raise ProcessingError(
-                f"Host '{host}' is not an allowed official host for this source.",
+                messages.CRAWL_HOST_NOT_ALLOWED.format(host=host),
                 stage=stage,
-                code="host_not_allowed",
+                code=codes.HOST_NOT_ALLOWED,
                 details={"url": url},
             )
         if host not in self._checked_hosts:
@@ -258,7 +269,9 @@ class PoliteHttpClient:
             self._checked_hosts.add(host)
         if self.settings.crawler_respect_robots and not await self._robots_allows(url):
             raise ProcessingError(
-                f"robots.txt of {host} disallows {parsed.path}.", stage=stage, code="robots_disallowed"
+                messages.CRAWL_ROBOTS_DISALLOWED.format(host=host, path=parsed.path),
+                stage=stage,
+                code=codes.ROBOTS_DISALLOWED,
             )
 
     async def _robots_allows(self, url: str) -> bool:
@@ -275,8 +288,9 @@ class PoliteHttpClient:
                 elif response.status_code in {401, 403}:
                     parser = RobotFileParser()
                     parser.parse(["User-agent: *", "Disallow: /"])
-            except httpx.HTTPError:
+            except httpx.HTTPError as exc:
                 parser = None  # robots unavailable -> allowed, as crawlers conventionally do
+                logger.info("robots_unavailable", extra={"origin": origin, "error": f"{type(exc).__name__}: {exc}"})
             self._robots[origin] = parser
         parser = self._robots[origin]
         if parser is None:
@@ -285,7 +299,12 @@ class PoliteHttpClient:
 
 
 class _Retryable(Exception):
-    pass
+    """A transient failure: ``str()`` is the short reason recorded for the admin, ``detail`` the
+    transport's own words (logs only)."""
+
+    def __init__(self, reason: str, *, detail: str | None = None) -> None:
+        super().__init__(reason)
+        self.detail = detail
 
 
 def ensure_public_host(host: str) -> None:
@@ -293,10 +312,12 @@ def ensure_public_host(host: str) -> None:
     try:
         infos = socket.getaddrinfo(host, None)
     except socket.gaierror as exc:
-        raise ProcessingError(f"Cannot resolve host '{host}'.", stage="download", code="dns_error") from exc
+        raise ProcessingError(
+            messages.CRAWL_DNS_FAILED.format(host=host), stage="download", code=codes.DNS_ERROR
+        ) from exc
     for info in infos:
         address = ipaddress.ip_address(info[4][0])
         if address.is_private or address.is_loopback or address.is_link_local or address.is_reserved:
             raise ProcessingError(
-                f"Host '{host}' resolves to a non-public address.", stage="download", code="unsafe_url"
+                messages.CRAWL_PRIVATE_HOST.format(host=host), stage="download", code=codes.UNSAFE_URL
             )

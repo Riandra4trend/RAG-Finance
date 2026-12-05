@@ -1,6 +1,6 @@
 import { Badge } from "@/components/ui/badge";
 import { ProcessingBadge } from "@/components/ui/status-badge";
-import { formatDateTime, formatNumber } from "@/lib/format";
+import { formatDateTime, formatNumber, NOT_SET } from "@/lib/format";
 import { humanize } from "@/lib/status";
 import type { SourceInfo } from "@/types/api";
 
@@ -64,7 +64,7 @@ export function SourcesTable({ sources }: { sources: SourceInfo[] }) {
                     {source.last_error}
                   </p>
                 ) : (
-                  "—"
+                  NOT_SET
                 )}
               </td>
             </tr>

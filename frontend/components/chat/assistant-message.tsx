@@ -139,7 +139,12 @@ export function AssistantMessage({
 
       {item.status === "error" && item.error ? (
         <div role="alert" className="mt-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-destructive">
-          <ErrorDetails message={item.error.message} stage={item.error.stage} suggestedAction={item.error.suggestedAction} />
+          <ErrorDetails
+            message={item.error.message}
+            stage={item.error.stage}
+            suggestedAction={item.error.suggestedAction}
+            requestId={item.error.requestId}
+          />
         </div>
       ) : null}
 

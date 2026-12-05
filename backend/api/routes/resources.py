@@ -6,6 +6,7 @@ from fastapi.responses import FileResponse
 
 from backend.api.dependencies import get_container
 from backend.auth.dependencies import CurrentUser, get_current_user
+from backend.core import messages
 from backend.core.container import Container
 from backend.core.errors import NotFoundError
 from backend.db.models import Document, DocumentVersion
@@ -97,7 +98,7 @@ async def resource_file(
     files = version.files if version else []
     entry = next((item for item in files if item.get("index") == index), None)
     if not entry or not entry.get("path") or not container.storage.exists(entry["path"]):
-        raise NotFoundError("No stored copy of this file. Open the official source link instead.")
+        raise NotFoundError(messages.NO_STORED_COPY)
     path = container.storage.resolve(entry["path"])
     media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     filename = entry.get("filename") or path.name

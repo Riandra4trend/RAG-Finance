@@ -2,7 +2,6 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { LogOut, UserRound } from "lucide-react";
-import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -15,8 +14,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useConfig, useMe } from "@/hooks/use-api";
-import { toApiError } from "@/lib/api/client";
 import { logout } from "@/lib/api/endpoints";
+import { toastError } from "@/lib/api/error-toast";
 
 export function UserMenu() {
   const me = useMe();
@@ -28,7 +27,7 @@ export function UserMenu() {
       queryClient.clear();
       window.location.assign("/login");
     },
-    onError: (error) => toast.error(toApiError(error).message),
+    onError: (error) => toastError(error),
   });
 
   if (me.isLoading) return <Skeleton className="h-9 flex-1" />;

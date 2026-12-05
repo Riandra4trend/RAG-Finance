@@ -1,0 +1,74 @@
+# Production host (DigitalOcean Droplet): make prod-up, or
+#   APP_VERSION=<root package.json version> docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+# The frontend is not here: it runs on Cloudflare Workers. See docs/operations/deployment.md.
+name: rag-finance-prod
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg17
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ragfinance}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.production}
+      POSTGRES_DB: ${POSTGRES_DB:-ragfinance}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      args:
+        APP_VERSION: ${APP_VERSION:?Set APP_VERSION to the root package.json version, or run make prod-up}
+    image: rag-finance-backend:${APP_VERSION:?Set APP_VERSION to the root package.json version, or run make prod-up}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: *logging
+    env_file: .env.production
+    environment:
+      APP_ENV: production
+      APP_VERSION: ${APP_VERSION:?Set APP_VERSION to the root package.json version, or run make prod-up}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ragfinance}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.production}@db:5432/${POSTGRES_DB:-ragfinance}
+      STORAGE_DIR: /app/data/files
+      EMBEDDING_CACHE_DIR: /app/data/models
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.30.0.0/24}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - backend_data:/app/data
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.9.3
+    restart: unless-stopped
+    logging: *logging
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?Set CLOUDFLARE_TUNNEL_TOKEN in .env.production}
+    depends_on:
+      backend:
+        condition: service_healthy
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  pgdata:
+  backend_data:

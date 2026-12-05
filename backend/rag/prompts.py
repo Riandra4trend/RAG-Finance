@@ -254,7 +254,7 @@ consultant.
 """
 
 # First line of every general-knowledge answer (see general_answer_notice).
-GENERAL_ANSWER_LABEL = "Jawaban umum — belum diverifikasi dengan dokumen resmi yang terindeks"
+GENERAL_ANSWER_LABEL = "Jawaban umum: belum diverifikasi dengan dokumen resmi yang terindeks"
 
 NO_EVIDENCE_ANSWER = (
     "Saya belum menemukan dasar hukum yang cukup dari sumber yang tersedia untuk memastikan hal tersebut."
@@ -313,7 +313,7 @@ def amendment_notes(item: Evidence) -> list[str]:
         latest = "perubahan terakhir" + (f" sampai tahun {note['as_of']}" if note.get("as_of") else "")
         latest += " yang ditemukan dalam sumber"
         if note["role"] == "superseded":
-            line = f"Catatan: teks lama — {article} ini telah diubah oleh {amended_by}"
+            line = f"Catatan: teks lama. {article} ini telah diubah oleh {amended_by}"
             line += (
                 f"; rumusan {latest} ada di {refs}." if refs
                 else "; rumusan perubahan untuk bagian ini tidak termuat dalam bukti."
@@ -323,7 +323,10 @@ def amendment_notes(item: Evidence) -> list[str]:
                     f" Pertanyaan menyebut {note['asked']}: jawab dahulu menurut teks ini, lalu sebutkan perubahannya."
                 )
         elif note["role"] == "amending":
-            line = f"Catatan: teks perubahan — rumusan {article} {regulation} sebagaimana diubah oleh {amended_by} ({latest})"
+            line = (
+                f"Catatan: teks perubahan. Rumusan {article} {regulation} "
+                f"sebagaimana diubah oleh {amended_by} ({latest})"
+            )
             line += f"; menggantikan teks lama di {refs}." if refs else "."
         else:  # "cited": the chunk refers to the article
             line = (
@@ -350,7 +353,7 @@ def format_evidence(evidence: list[Evidence]) -> str:
             header = [f'<document id="D{document_index}">']
             title = candidate.title
             number = candidate.document_number
-            header.append(f"Dokumen: {number} — {title}" if number and number not in title else f"Dokumen: {title}")
+            header.append(f"Dokumen: {number}, {title}" if number and number not in title else f"Dokumen: {title}")
             meta = [f"Jenis: {candidate.document_type}" if candidate.document_type else None,
                     f"Penerbit: {candidate.issuer}" if candidate.issuer else None,
                     f"Sumber: {candidate.source_name}"]
@@ -585,7 +588,7 @@ def no_evidence_answer(
     if missing_regulations and not suggested_domain_label:
         lines.append(
             f"Peraturan yang Anda sebutkan ({', '.join(missing_regulations)}) belum tersedia dalam basis pengetahuan "
-            f"domain **{domain_label}** — bisa jadi belum terindeks, nomornya berbeda, atau peraturan tersebut tidak ada. "
+            f"domain **{domain_label}**. Bisa jadi peraturan itu belum terindeks, nomornya berbeda, atau tidak ada. "
             "Periksa kembali nomor dan tahun peraturan, atau minta administrator menyinkronkan sumber resmi."
         )
     elif suggested_domain_label:

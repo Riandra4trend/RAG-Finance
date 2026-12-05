@@ -7,8 +7,8 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { toApiError } from "@/lib/api/client";
 import { sendFeedback } from "@/lib/api/endpoints";
+import { toastError } from "@/lib/api/error-toast";
 import { cn } from "@/lib/utils";
 
 interface FeedbackProps {
@@ -25,7 +25,7 @@ export function Feedback({ messageId, initialRating, initialComment }: FeedbackP
 
   const mutation = useMutation({
     mutationFn: (payload: { rating: 1 | -1; comment?: string }) => sendFeedback(messageId, payload),
-    onError: (error) => toast.error(toApiError(error).message),
+    onError: (error) => toastError(error),
   });
 
   const rate = (value: 1 | -1) => {

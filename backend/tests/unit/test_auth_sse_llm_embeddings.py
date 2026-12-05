@@ -143,8 +143,10 @@ async def test_stream_chat_error_payload_and_http_errors() -> None:
     def error_payload(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=sse_lines({"error": {"message": "overloaded"}}))
 
-    with pytest.raises(LlmProviderError, match="overloaded"):
+    with pytest.raises(LlmProviderError, match="stream error") as raised:
         [c async for c in llm_client(error_payload).stream_chat([ChatMessage(role="user", content="x")])]
+    # The provider's own words stay in ``detail`` (logs, admin trace), never in the message.
+    assert raised.value.detail == "overloaded" and "overloaded" not in str(raised.value)
 
     def unauthorized(request: httpx.Request) -> httpx.Response:
         return httpx.Response(401, json={"error": "bad key"})

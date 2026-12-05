@@ -1,10 +1,7 @@
-import { apiFetch, apiRequest, apiUrl, ApiError } from "@/lib/api/client";
-import { readSse } from "@/lib/api/sse";
+import { apiRequest, apiUrl } from "@/lib/api/client";
 import type {
   AdminStats,
   AppConfig,
-  ChatRequest,
-  ChatStreamEvent,
   ChunkPage,
   Conversation,
   ConversationSummary,
@@ -157,41 +154,4 @@ export const discoverLlmModels = (body: DiscoverRequest) =>
 export const updateLlmPreferences = (body: LlmPreferences) =>
   apiRequest<LlmSettings>("/settings/llm/preferences", { method: "PUT", json: body });
 
-const STREAM_EVENTS = new Set<ChatStreamEvent["event"]>([
-  "conversation",
-  "status",
-  "domain",
-  "analysis",
-  "sources",
-  "answer_mode",
-  "token",
-  "done",
-  "error",
-]);
-
-/** POST /api/chat/stream and yield typed events. Abort via `signal` ("Stop generating"). */
-export async function* streamChat(body: ChatRequest, signal: AbortSignal): AsyncGenerator<ChatStreamEvent> {
-  const response = await apiFetch("/chat/stream", {
-    method: "POST",
-    json: body,
-    signal,
-    headers: { Accept: "text/event-stream" },
-  });
-  if (!response.body) {
-    throw new ApiError({
-      code: "stream_unavailable",
-      message: "This browser could not open the answer stream.",
-      status: response.status,
-    });
-  }
-  for await (const message of readSse(response.body)) {
-    if (!STREAM_EVENTS.has(message.event as ChatStreamEvent["event"])) continue;
-    let data: unknown;
-    try {
-      data = JSON.parse(message.data);
-    } catch {
-      continue;
-    }
-    yield { event: message.event, data } as ChatStreamEvent;
-  }
-}
+export { streamChat } from "@/lib/api/stream-chat";

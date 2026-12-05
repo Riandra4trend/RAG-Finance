@@ -2,7 +2,7 @@ import Link from "next/link";
 
 import { ExternalLink } from "@/components/ui/external-link";
 import { ErrorDetails } from "@/components/ui/states";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, NOT_SET } from "@/lib/format";
 import { humanize } from "@/lib/status";
 import { safeExternalUrl } from "@/lib/url";
 import type { IngestionError } from "@/types/api";
@@ -35,7 +35,7 @@ export function ErrorsTable({ errors, sourceNames, caption }: ErrorsTableProps) 
             <tr key={error.id} className="align-top">
               <td className="whitespace-nowrap px-3 py-2.5 text-xs">{formatDateTime(error.created_at)}</td>
               <td className="px-3 py-2.5 text-xs">
-                {error.source_key ? (sourceNames[error.source_key] ?? error.source_key) : "—"}
+                {error.source_key ? (sourceNames[error.source_key] ?? error.source_key) : NOT_SET}
               </td>
               <td className="max-w-xs px-3 py-2.5 text-xs">
                 {error.document_id ? (
@@ -46,7 +46,7 @@ export function ErrorsTable({ errors, sourceNames, caption }: ErrorsTableProps) 
                     {error.document_title || error.document_id}
                   </Link>
                 ) : (
-                  "—"
+                  NOT_SET
                 )}
               </td>
               <td className="whitespace-nowrap px-3 py-2.5 text-xs">{humanize(error.stage)}</td>
@@ -55,7 +55,7 @@ export function ErrorsTable({ errors, sourceNames, caption }: ErrorsTableProps) 
                 <ErrorDetails message={error.message} suggestedAction={error.suggested_action} />
               </td>
               <td className="px-3 py-2.5 text-xs">
-                {safeExternalUrl(error.url) ? <ExternalLink href={error.url}>Open</ExternalLink> : "—"}
+                {safeExternalUrl(error.url) ? <ExternalLink href={error.url}>Open</ExternalLink> : NOT_SET}
               </td>
             </tr>
           ))}

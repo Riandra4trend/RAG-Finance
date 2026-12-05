@@ -13,6 +13,7 @@ export const metadata: Metadata = {
   title: { default: "Regulatory Research", template: "%s · Regulatory Research" },
   description:
     "Research Indonesian finance and tax regulations (Bank Indonesia, OJK, SIKePO, DJP) with answers grounded in official documents.",
+  robots: { index: false, follow: false },
 };
 
 export const viewport: Viewport = {

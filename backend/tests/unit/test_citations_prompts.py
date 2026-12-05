@@ -343,12 +343,12 @@ def test_general_messages_name_related_regulations_as_titles_only() -> None:
     analysis = analyze_query("Cangkang sawit kena PPN berapa?", domain="tax", today=TODAY)
     messages = prompts.build_general_messages(
         question="Cangkang sawit kena PPN berapa?", analysis=analysis, history=[], summary=None, today=TODAY,
-        anchors=["PMK 64 Tahun 2022 — PPN atas Barang Hasil Pertanian Tertentu", "Judul <x>"], practical=True,
+        anchors=["PMK 64 Tahun 2022, PPN atas Barang Hasil Pertanian Tertentu", "Judul <x>"], practical=True,
     )
     assert messages[0].content == prompts.GENERAL_SYSTEM_PROMPT + prompts.TAX_PRACTICAL_RULES
     assert "<related_regulations>" in prompts.GENERAL_SYSTEM_PROMPT  # the rule explains the block
     user = messages[-1].content
-    assert ("<related_regulations>\n- PMK 64 Tahun 2022 — PPN atas Barang Hasil Pertanian Tertentu\n- Judul ‹x›\n"
+    assert ("<related_regulations>\n- PMK 64 Tahun 2022, PPN atas Barang Hasil Pertanian Tertentu\n- Judul ‹x›\n"
             "</related_regulations>") in user
     assert user.rstrip().endswith("without [n] citation markers.")
 

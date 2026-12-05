@@ -20,7 +20,7 @@ import { EmptyState, ErrorState } from "@/components/ui/states";
 import { queryKeys } from "@/hooks/use-api";
 import { useUrlState } from "@/hooks/use-url-state";
 import { getFacets, listResources, type ResourceQuery } from "@/lib/api/endpoints";
-import { formatDate, formatNumber } from "@/lib/format";
+import { formatDate, formatNumber, NOT_SET } from "@/lib/format";
 import { safeExternalUrl } from "@/lib/url";
 
 const PAGE_SIZE = 25;
@@ -238,7 +238,7 @@ export function ResourcesView() {
                       {item.document_number ? <p className="text-xs text-muted-foreground">{item.document_number}</p> : null}
                     </td>
                     <td className="px-3 py-2.5 text-xs">{item.source_name}</td>
-                    <td className="px-3 py-2.5 text-xs">{item.document_type ?? "—"}</td>
+                    <td className="px-3 py-2.5 text-xs">{item.document_type ?? NOT_SET}</td>
                     <td className="px-3 py-2.5 text-xs capitalize">{item.domain}</td>
                     <td className="px-3 py-2.5">
                       <StatusBadge status={item.status} label={item.status_label} />
@@ -251,7 +251,7 @@ export function ResourcesView() {
                       <ProcessingBadge status={item.crawl_status} />
                     </td>
                     <td className="px-3 py-2.5 text-xs">
-                      {safeExternalUrl(item.url) ? <ExternalLink href={item.url}>Open</ExternalLink> : "—"}
+                      {safeExternalUrl(item.url) ? <ExternalLink href={item.url}>Open</ExternalLink> : NOT_SET}
                     </td>
                   </tr>
                 ))}

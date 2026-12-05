@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from backend.api.dependencies import get_container
 from backend.auth.dependencies import CurrentUser, require_admin
+from backend.core import messages
 from backend.core.container import Container
 from backend.core.errors import ConflictError, NotFoundError
 from backend.db.models import Document, IngestionError, IngestionJob
@@ -32,10 +33,7 @@ async def initialize(
     async with container.database.session() as session:
         status = await vector_index_status(session, container)
     if status["initialized"] and not body.force:
-        raise ConflictError(
-            "The vector database is already initialized.",
-            suggested_action="Use Update Vector DB for incremental synchronisation.",
-        )
+        raise ConflictError(messages.VECTOR_DB_INITIALIZED, suggested_action=messages.VECTOR_DB_INITIALIZED_ACTION)
     return await _start(container, "initialize", _params(body), user)
 
 
@@ -97,7 +95,7 @@ async def job_status(
     async with container.database.session() as session:
         job = await session.get(IngestionJob, job_id)
     if job is None:
-        raise NotFoundError("Ingestion job not found.")
+        raise NotFoundError(messages.JOB_NOT_FOUND)
     return JobDetail(**job_dict(job), errors=await _errors(container, job_id=job_id, limit=200))
 
 

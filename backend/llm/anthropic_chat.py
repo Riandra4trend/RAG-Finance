@@ -11,13 +11,16 @@ from typing import Any
 
 import anthropic
 
-from backend.llm.exceptions import AttemptFailed, LlmProviderError
+from backend.core import messages as messages_text
+from backend.llm.exceptions import AttemptFailed, LlmAuthenticationError, LlmProviderError
 from backend.models.llm import ChatMessage, LlmResponse, LlmStreamChunk, LlmUsage
 
 # Opus 5 / Fable 5 classifiers can decline a request: the API then re-runs it on the model
 # Anthropic recommends for that refusal category instead of returning the refusal.
 _FALLBACK_BETA = "server-side-fallback-2026-07-01"
 _FALLBACK_MODELS = ("claude-opus-5", "claude-fable-5")
+PROVIDER_LABEL = "Anthropic"
+_AUTH_STATUS = frozenset({401, 403})
 
 
 def client_for(api_key: str, base_url: str | None, *, read_timeout: float, request_timeout: float) -> Any:
@@ -59,6 +62,23 @@ def status_of(exc: Exception) -> int | None:
     return None
 
 
+def _attempt_failed(exc: Exception) -> AttemptFailed:
+    """The router's view of an SDK error: an LlmError whose message names the status only; the
+    SDK's text (it may quote the provider's body) stays in ``detail``."""
+    status = status_of(exc)
+    detail = str(exc)[:1000] or None
+    if status is None and isinstance(exc, asyncio.TimeoutError):
+        reason = messages_text.LLM_NO_OUTPUT_IN_TIME
+        message = messages_text.LLM_NO_ANSWER.format(provider=PROVIDER_LABEL, reason=reason)
+        return AttemptFailed(None, LlmProviderError(message, detail=detail))
+    if status is None:
+        message = messages_text.LLM_UNREACHABLE.format(provider=PROVIDER_LABEL, error_type=type(exc).__name__)
+        return AttemptFailed(None, LlmProviderError(message, detail=detail))
+    message = messages_text.LLM_HTTP_ERROR.format(provider=PROVIDER_LABEL, status=status)
+    error_class = LlmAuthenticationError if status in _AUTH_STATUS else LlmProviderError
+    return AttemptFailed(status, error_class(message, detail=detail))
+
+
 def _usage(message: Any) -> LlmUsage | None:
     usage = getattr(message, "usage", None)
     if usage is None:
@@ -95,10 +115,13 @@ async def stream(
             final = await events.get_final_message()
     except (anthropic.APIError, asyncio.TimeoutError) as exc:
         if produced:
-            raise LlmProviderError(f"Anthropic stream interrupted: {exc}") from exc
-        raise AttemptFailed(status_of(exc), exc) from exc
+            raise LlmProviderError(
+                messages_text.LLM_STREAM_INTERRUPTED.format(provider=PROVIDER_LABEL, error_type=type(exc).__name__),
+                detail=str(exc) or None,
+            ) from exc
+        raise _attempt_failed(exc) from exc
     if final.stop_reason == "refusal":
-        error = LlmProviderError(f"{model} declined to answer this request.")
+        error = LlmProviderError(messages_text.LLM_DECLINED.format(model=model))
         if not produced:
             raise AttemptFailed(None, error)
         raise error
@@ -110,9 +133,9 @@ async def complete(client: Any, model: str, messages: list[ChatMessage], *, max_
     try:
         message = await client.messages.create(**request_kwargs(model, messages, max_tokens))
     except anthropic.APIError as exc:
-        raise AttemptFailed(status_of(exc), exc) from exc
+        raise _attempt_failed(exc) from exc
     if message.stop_reason == "refusal":
-        raise AttemptFailed(None, LlmProviderError(f"{model} declined to answer this request."))
+        raise AttemptFailed(None, LlmProviderError(messages_text.LLM_DECLINED.format(model=model)))
     text = "".join(block.text for block in message.content if getattr(block, "type", None) == "text")
     return LlmResponse(content=text, model=message.model or model, finish_reason=message.stop_reason, usage=_usage(message))
 

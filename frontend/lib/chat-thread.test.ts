@@ -7,7 +7,7 @@ function assistantMessage(meta: Message["meta"]): Message {
   return {
     id: "m1",
     role: "assistant",
-    content: "> **Jawaban umum — belum diverifikasi dengan dokumen resmi yang terindeks.**",
+    content: "> **Jawaban umum: belum diverifikasi dengan dokumen resmi yang terindeks.**",
     citations: [],
     meta,
     status: "complete",

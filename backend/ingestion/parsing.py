@@ -15,6 +15,8 @@ from functools import lru_cache
 from bs4 import BeautifulSoup
 
 from backend.config.settings import Settings
+from backend.core import error_codes as codes
+from backend.core import messages
 from backend.core.errors import ProcessingError
 from backend.ingestion.chunking import PageText
 from backend.ingestion.text import clean_text
@@ -81,7 +83,7 @@ class TesseractOcr:
     def recognize_png(self, png: bytes) -> str:
         binary = shutil.which("tesseract")
         if binary is None:
-            raise ProcessingError("Tesseract is not installed.", stage="ocr")
+            raise ProcessingError(messages.TESSERACT_MISSING, stage="ocr")
         completed = subprocess.run(
             [binary, "stdin", "stdout", "-l", self.languages, "--psm", "6"],
             input=png,
@@ -90,9 +92,11 @@ class TesseractOcr:
             check=False,
         )
         if completed.returncode != 0:
-            raise ProcessingError(
-                f"Tesseract failed: {completed.stderr.decode('utf-8', 'ignore')[:300]}", stage="ocr"
+            logger.warning(
+                "tesseract_failed",
+                extra={"returncode": completed.returncode, "detail": completed.stderr.decode("utf-8", "ignore")[:300]},
             )
+            raise ProcessingError(messages.TESSERACT_FAILED, stage="ocr")
         return completed.stdout.decode("utf-8", "ignore")
 
 
@@ -114,7 +118,7 @@ class DocumentParser:
             return self._parse_html(data, file_index)
         if kind == "txt":
             return self._parse_txt(data, file_index)
-        raise ProcessingError(f"No parser for '{kind}' documents.", stage="parse")
+        raise ProcessingError(messages.NO_PARSER.format(kind=kind), stage="parse")
 
     # -- PDF ----------------------------------------------------------------------------
 
@@ -141,13 +145,10 @@ class DocumentParser:
         total_chars = sum(len(page.text) for page in pages)
         if total_chars < 50:
             raise ProcessingError(
-                "Unable to extract text from the PDF (it appears to be scanned).",
+                messages.PDF_NO_TEXT,
                 stage="ocr" if needs_ocr else "parse",
-                code="no_text",
-                suggested_action=(
-                    "Install Tesseract with Indonesian language data and set OCR_PROVIDER=tesseract, "
-                    "then retry processing."
-                ),
+                code=codes.NO_TEXT,
+                suggested_action=messages.PDF_NO_TEXT_ACTION,
                 details={"warnings": warnings},
             )
         method = "ocr" if ocr_pages == len(pages) else "mixed" if ocr_pages else "text"
@@ -162,11 +163,8 @@ class DocumentParser:
         try:
             pdf = pdfium.PdfDocument(data)
         except pdfium.PdfiumError as exc:
-            raise ProcessingError(
-                f"Unable to open the PDF ({exc}). It may be corrupted or password protected.",
-                stage="parse",
-                code="pdf_unreadable",
-            ) from exc
+            logger.warning("pdf_unreadable", extra={"detail": str(exc)})
+            raise ProcessingError(messages.PDF_UNREADABLE, stage="parse", code=codes.PDF_UNREADABLE) from exc
 
         pages: list[PageText] = []
         needs_ocr: list[int] = []
@@ -201,7 +199,8 @@ class DocumentParser:
         try:
             document = docx.Document(io.BytesIO(data))
         except Exception as exc:  # python-docx raises several exception types
-            raise ProcessingError(f"Unable to read the DOCX file: {exc}", stage="parse") from exc
+            logger.warning("docx_unreadable", extra={"detail": f"{type(exc).__name__}: {exc}"})
+            raise ProcessingError(messages.DOCX_UNREADABLE, stage="parse") from exc
         parts = [paragraph.text for paragraph in document.paragraphs]
         for table in document.tables:
             for row in table.rows:

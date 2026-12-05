@@ -33,6 +33,6 @@ async def test_stream_completion_logs_finish_reason_and_raw_usage(caplog: pytest
     with caplog.at_level(logging.INFO, logger="backend.llm.openrouter"):
         chunks = [chunk async for chunk in client.stream_chat([ChatMessage(role="user", content="hi")])]
     assert chunks[-1].is_done
-    record = next(record for record in caplog.records if record.getMessage() == "openrouter_stream_completed")
+    record = next(record for record in caplog.records if record.getMessage() == "llm_stream_completed")
     assert record.finish_reason == "length"  # type: ignore[attr-defined]
     assert record.usage == usage  # type: ignore[attr-defined]

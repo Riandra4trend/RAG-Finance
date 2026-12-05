@@ -82,7 +82,7 @@ function SummarySection({ detail }: { detail: ResourceDetail }) {
                 {articles.map((item, index) => (
                   <li key={`${index}-${item.article}`}>
                     <span className="font-medium">{item.article}</span>
-                    {item.reason ? <span className="text-muted-foreground"> — {item.reason}</span> : null}
+                    {item.reason ? <span className="text-muted-foreground">: {item.reason}</span> : null}
                   </li>
                 ))}
               </ul>

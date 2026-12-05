@@ -357,6 +357,7 @@ async def plan_with_llm(
     except PlanFormatError as exc:
         return _fallback(heuristic, f"invalid_plan: {exc}")
     except Exception as exc:  # quota, provider or network errors: the heuristic plan stands
+        logger.warning("query_planner_failed", extra={"error_type": type(exc).__name__}, exc_info=True)
         return _fallback(heuristic, f"error: {type(exc).__name__}")
     if cache is not None:
         cache.put(key, plan)

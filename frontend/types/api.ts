@@ -247,6 +247,7 @@ export interface StreamErrorEvent {
   message: string;
   stage?: string | null;
   suggested_action?: string | null;
+  request_id?: string | null;
 }
 
 export type ChatStreamEvent =

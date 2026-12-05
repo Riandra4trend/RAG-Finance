@@ -19,12 +19,14 @@ class Database:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        # Bound parameters (questions, emails, password hashes, encrypted keys) never reach error
+        # messages or logs; DATABASE_ECHO raises the sqlalchemy.engine logger (configure_logging).
         self.engine: AsyncEngine = create_async_engine(
             settings.database_url,
             pool_size=settings.database_pool_size,
             max_overflow=settings.database_pool_size,
             pool_pre_ping=True,
-            echo=settings.database_echo,
+            hide_parameters=True,
         )
         self.session_factory = async_sessionmaker(
             self.engine,

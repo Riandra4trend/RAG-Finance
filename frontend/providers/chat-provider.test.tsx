@@ -112,7 +112,7 @@ describe("ChatProvider", () => {
       },
       { event: "token", data: { text: "Saya belum menemukan dasar hukum yang cukup" } },
       { event: "answer_mode", data: { mode: "general", reason: "evidence_not_relevant" } },
-      { event: "token", data: { text: "Jawaban umum — belum diverifikasi" } },
+      { event: "token", data: { text: "Jawaban umum: belum diverifikasi" } },
     ];
     vi.mocked(streamChat).mockImplementation(async function* () {
       yield* events; // ends without `done`: the general answer failed partway

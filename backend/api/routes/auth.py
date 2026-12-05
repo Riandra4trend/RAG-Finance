@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, Request, Response
 
 from backend.api.dependencies import get_container
@@ -5,8 +7,12 @@ from backend.auth import service as auth_service
 from backend.auth.dependencies import CurrentUser, get_current_user
 from backend.auth.tokens import sign_token
 from backend.core.container import Container
+from backend.core.errors import AuthenticationError
+from backend.logging.redaction import mask_email
 from backend.schemas.api import LoginRequest, UserInfo
 from backend.security.rate_limit import rate_limiter
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -19,7 +25,13 @@ async def login(
     client = request.client.host if request.client else "unknown"
     rate_limiter.check(f"login:{client}", limit=settings.rate_limit_login_per_minute)
     async with container.database.session() as session:
-        user = await auth_service.authenticate(session, email=body.email, password=body.password)
+        try:
+            user = await auth_service.authenticate(session, email=body.email, password=body.password)
+        except AuthenticationError as exc:
+            logger.warning(
+                "login_failed", extra={"reason": exc.code, "email": mask_email(body.email), "client_ip": client}
+            )
+            raise
         await session.commit()
     token = sign_token(
         user_id=str(user.id),

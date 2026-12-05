@@ -6,10 +6,13 @@ actionable message instead of a bare "500 Internal Server Error".
 
 from typing import Any
 
+from backend.core import error_codes as codes
+from backend.core import messages
+
 
 class AppError(Exception):
     status_code: int = 400
-    code: str = "app_error"
+    code: str = codes.APP_ERROR
 
     def __init__(
         self,
@@ -44,50 +47,50 @@ class AppError(Exception):
 
 class NotFoundError(AppError):
     status_code = 404
-    code = "not_found"
+    code = codes.NOT_FOUND
 
 
 class ConflictError(AppError):
     status_code = 409
-    code = "conflict"
+    code = codes.CONFLICT
 
 
 class AuthenticationError(AppError):
     status_code = 401
-    code = "not_authenticated"
+    code = codes.NOT_AUTHENTICATED
 
 
 class PermissionDeniedError(AppError):
     status_code = 403
-    code = "forbidden"
+    code = codes.FORBIDDEN
 
 
 class RateLimitError(AppError):
     status_code = 429
-    code = "rate_limited"
+    code = codes.RATE_LIMITED
 
 
 class ServiceUnavailableError(AppError):
     status_code = 503
-    code = "service_unavailable"
+    code = codes.SERVICE_UNAVAILABLE
 
 
 class ProcessingError(AppError):
     """A document failed a specific ingestion stage."""
 
     status_code = 422
-    code = "processing_failed"
+    code = codes.PROCESSING_FAILED
 
 
 SUGGESTED_ACTIONS: dict[str, str] = {
-    "discover": "Check that the official source website is reachable, then retry the sync.",
-    "download": "The official server may be slow or blocking requests. Retry later.",
-    "validate": "The downloaded file is not a supported document. Verify the official link.",
-    "parse": "Retry processing. If the PDF is scanned, enable OCR (OCR_PROVIDER=tesseract).",
-    "ocr": "Install Tesseract with the Indonesian language pack (tesseract-ocr-ind).",
-    "chunk": "The document text could not be structured. Check the extracted text.",
-    "embed": "Check EMBEDDING_* settings and the embedding provider's API key/quota.",
-    "index": "Check database connectivity and disk space, then retry.",
+    "discover": messages.STAGE_ACTION_DISCOVER,
+    "download": messages.STAGE_ACTION_DOWNLOAD,
+    "validate": messages.STAGE_ACTION_VALIDATE,
+    "parse": messages.STAGE_ACTION_PARSE,
+    "ocr": messages.STAGE_ACTION_OCR,
+    "chunk": messages.STAGE_ACTION_CHUNK,
+    "embed": messages.STAGE_ACTION_EMBED,
+    "index": messages.STAGE_ACTION_INDEX,
 }
 
 

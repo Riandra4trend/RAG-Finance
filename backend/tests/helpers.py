@@ -44,7 +44,7 @@ def make_candidate(**overrides: Any) -> Candidate:
         "document_url": None,
         "domain": "finance",
         "source_key": "ojk_regulasi",
-        "source_name": "OJK — Regulasi",
+        "source_name": "OJK (Regulasi)",
         "source_type": "official_regulator",
         "authority": 1.0,
     }

@@ -22,6 +22,7 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { toApiError } from "@/lib/api/client";
 import { formatDateTime } from "@/lib/format";
+import { SETTINGS_MESSAGE } from "@/lib/messages/settings";
 import { sameList } from "@/lib/utils";
 import type { DiscoveredModel, DiscoverResult, LlmConnection, LlmConnectionUpdate, ProviderInfo } from "@/types/api";
 
@@ -229,7 +230,7 @@ export function ConnectionRow({
     ? `${info.label}${connection.label ? ` · ${connection.label}` : ""}`
     : `New ${info.label} key`;
   const savedKey = connection ? `Saved key ${maskedHint(connection.key_hint)}`.trim() : "Paste the API key";
-  const saveBlocked = !canStoreKeys ? "Set SECRET_KEY in .env to store API keys." : null;
+  const saveBlocked = !canStoreKeys ? SETTINGS_MESSAGE.SAVE_BLOCKED : null;
 
   return (
     <Card role="region" aria-labelledby={ids.title}>

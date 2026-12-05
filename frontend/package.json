@@ -7,8 +7,12 @@
     "build": "next build",
     "start": "next start -p 3010",
     "lint": "eslint .",
+    "lint:biome": "biome check",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
+    "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
+    "upload": "opennextjs-cloudflare build && opennextjs-cloudflare upload"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "1.1.23",
@@ -30,6 +34,8 @@
     "tailwind-merge": "3.6.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.5.15",
+    "@opennextjs/cloudflare": "1.20.1",
     "@testing-library/dom": "10.4.2",
     "@testing-library/jest-dom": "7.0.1",
     "@testing-library/react": "16.3.3",
@@ -39,12 +45,14 @@
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "6.1.1",
     "autoprefixer": "10.5.2",
+    "esbuild": "0.27.2",
     "eslint": "9.39.5",
     "eslint-config-next": "16.2.10",
     "jsdom": "29.1.1",
     "postcss": "8.5.28",
     "tailwindcss": "3.4.19",
     "typescript": "6.0.3",
-    "vitest": "5.0.1"
+    "vitest": "5.0.1",
+    "wrangler": "4.149.0"
   }
 }

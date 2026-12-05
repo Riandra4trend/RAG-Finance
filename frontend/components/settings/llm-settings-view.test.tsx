@@ -14,6 +14,7 @@ import {
   updateLlmPreferences,
 } from "@/lib/api/endpoints";
 import { ApiError } from "@/lib/api/client";
+import { SETTINGS_MESSAGE } from "@/lib/messages/settings";
 import { renderWithProviders } from "@/test/render";
 import type { LlmConnection, LlmSettings } from "@/types/api";
 
@@ -211,12 +212,13 @@ describe("LlmSettingsView", () => {
     );
     renderWithProviders(<LlmSettingsView />);
 
-    expect(await screen.findByText("API keys cannot be stored")).toBeInTheDocument();
+    expect(await screen.findByText(SETTINGS_MESSAGE.KEY_STORAGE_UNAVAILABLE_TITLE)).toBeInTheDocument();
+    expect(screen.queryByText(/SECRET_KEY/)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Add provider" }));
     const row = await findRow("New Anthropic (Claude) key");
     const save = within(row).getByRole("button", { name: "Save" });
     expect(save).toBeDisabled();
-    expect(save).toHaveAccessibleDescription("Set SECRET_KEY in .env to store API keys.");
+    expect(save).toHaveAccessibleDescription(SETTINGS_MESSAGE.SAVE_BLOCKED);
 
     await user.click(within(row).getByRole("button", { name: "Discard" }));
     expect(screen.queryByRole("region", { name: "New Anthropic (Claude) key" })).not.toBeInTheDocument();

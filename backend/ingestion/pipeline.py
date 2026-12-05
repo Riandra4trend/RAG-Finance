@@ -28,6 +28,8 @@ from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.orm import selectinload
 
 from backend.config.settings import Settings
+from backend.core import error_codes as codes
+from backend.core import messages
 from backend.core.errors import AppError, ProcessingError, suggested_action_for
 from backend.db.models import ChunkEmbedding, Document, DocumentChunk, DocumentVersion, utcnow
 from backend.db.session import Database
@@ -118,7 +120,7 @@ class DocumentProcessor:
             async with self.database.session() as session:
                 document = await session.get(Document, document_id, options=[selectinload(Document.source)])
                 if document is None:
-                    raise ProcessingError("Document no longer exists.", stage="load")
+                    raise ProcessingError(messages.DOCUMENT_GONE, stage="load")
                 latest = (
                     await session.get(DocumentVersion, document.latest_version_id)
                     if document.latest_version_id
@@ -168,7 +170,7 @@ class DocumentProcessor:
             drafts = await asyncio.to_thread(self.chunker.chunk, pages, doc_label=doc_label)
             self._apply_file_roles(drafts, payloads)
             if not drafts:
-                raise ProcessingError("No text could be structured into chunks.", stage="chunk")
+                raise ProcessingError(messages.NO_CHUNKS, stage="chunk")
             summary = await self._summarize(drafts, doc_label)
 
             await advance("embed")
@@ -205,14 +207,17 @@ class DocumentProcessor:
                     await self._mark_deferred(document_id, exc, payloads)
                     return ProcessOutcome("deferred", stage=exc.stage, error=exc)
                 # Update Vector DB only crawls official sources: an upload is resumed by Retry failed.
-                exc.suggested_action = "The embedding quota is exhausted: run Retry failed after it resets."
+                exc.suggested_action = messages.EMBEDDING_QUOTA_RETRY_ACTION
             await self._mark_failed(document_id, exc, payloads)
             outcome = "skipped" if self._is_unavailable_at_source(exc) else "failed"
             return ProcessOutcome(outcome, stage=exc.stage, error=exc)
         except Exception as exc:  # unexpected: wrap with the stage for an actionable message
             logger.exception("document_processing_crashed", extra={"document_id": str(document_id), "stage": stage})
+            # The exception's own text (it may carry URLs or SQL) stays in the log line above.
             error = ProcessingError(
-                f"{type(exc).__name__}: {exc}", stage=stage, suggested_action=suggested_action_for(stage)
+                messages.INGESTION_UNEXPECTED_ERROR.format(error_type=type(exc).__name__),
+                stage=stage,
+                suggested_action=suggested_action_for(stage),
             )
             await self._mark_failed(document_id, error, payloads)
             return ProcessOutcome("failed", stage=stage, error=error)
@@ -228,7 +233,7 @@ class DocumentProcessor:
     ) -> list[FileRef]:
         if source_type == "upload":
             if not upload_info:
-                raise ProcessingError("Uploaded file metadata is missing.", stage="load")
+                raise ProcessingError(messages.UPLOAD_METADATA_MISSING, stage="load")
             return [
                 FileRef(
                     url=snapshot.url or "",
@@ -241,10 +246,10 @@ class DocumentProcessor:
         files = enriched.files or ([FileRef(snapshot.document_url)] if snapshot.document_url else [])
         if not files:
             raise ProcessingError(
-                "The official page lists this regulation but publishes no document text or file.",
+                messages.NO_OFFICIAL_FILE,
                 stage="discover",
-                code="no_official_file",
-                suggested_action="Metadata is kept. Open the official page to check, or upload a copy.",
+                code=codes.NO_OFFICIAL_FILE,
+                suggested_action=messages.NO_OFFICIAL_FILE_ACTION,
                 details={"url": snapshot.url},
             )
         return files
@@ -263,7 +268,7 @@ class DocumentProcessor:
                 filename = ref.filename or kept_filename
             else:
                 if http is None:
-                    raise ProcessingError("No HTTP client available for download.", stage="download")
+                    raise ProcessingError(messages.NO_HTTP_CLIENT, stage="download")
                 response = await http.get(ref.url, stage="download", max_bytes=max_bytes)
                 data = response.content
                 filename = ref.filename or response.filename or unquote(urlparse(ref.url).path.rsplit("/", 1)[-1])
@@ -338,7 +343,7 @@ class DocumentProcessor:
             title = enriched.updates.get("title") or document.title or extracted.subject
         number = number or (extracted.ref.label if extracted.ref else None)
         if number and title and title != number:
-            return f"{number} — {title}"
+            return f"{number}, {title}"
         return str(number or title or "Dokumen")
 
     async def _summarize(self, drafts: list[ChunkDraft], title: str) -> SummaryResult | None:
@@ -667,10 +672,10 @@ class DocumentProcessor:
     @staticmethod
     def _is_unavailable_at_source(error: AppError) -> bool:
         """The official server says the file does not exist or is not public (not transient)."""
-        if error.code == "no_official_file":
+        if error.code == codes.NO_OFFICIAL_FILE:
             return True
         status_code = (error.details or {}).get("status_code")
-        return error.code == "http_status" and status_code in {401, 403, 404, 410}
+        return error.code == codes.HTTP_STATUS and status_code in {401, 403, 404, 410}
 
     @staticmethod
     def _remember_downloads(document: Document, payloads: list[_Payload]) -> None:
@@ -691,11 +696,8 @@ class DocumentProcessor:
                 document = await session.get(Document, document_id)
                 if document is not None:
                     unavailable = self._is_unavailable_at_source(error)
-                    if unavailable and error.code != "no_official_file":
-                        error.suggested_action = (
-                            "The official source does not publish this file publicly. Metadata is kept; "
-                            "open the official page to check, or upload a copy."
-                        )
+                    if unavailable and error.code != codes.NO_OFFICIAL_FILE:
+                        error.suggested_action = messages.NOT_PUBLIC_AT_SOURCE_ACTION
                     document.crawl_status = "skipped" if unavailable else "failed"
                     document.processing_error = f"[{error.stage}] {error.message}"[:4000]
                     document.last_crawled_at = utcnow()

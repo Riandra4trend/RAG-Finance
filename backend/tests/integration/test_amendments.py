@@ -91,7 +91,7 @@ async def test_retrieval_links_the_older_and_the_current_wording(settings, datab
     [entry] = result.trace["amendments"]
     assert (entry["regulation_key"], entry["article"], entry["amending_key"]) == ("UU:90:2008", "Pasal 3", "UU:5:2021")
     assert "amendments_ms" in result.trace["timings"]
-    assert ("Catatan: teks lama — Pasal 3 ini telah diubah oleh UU 5 Tahun 2021; rumusan perubahan terakhir yang "
+    assert ("Catatan: teks lama. Pasal 3 ini telah diubah oleh UU 5 Tahun 2021; rumusan perubahan terakhir yang "
             f"ditemukan dalam sumber ada di [{new.number}].") in format_evidence(result.evidence)
 
 

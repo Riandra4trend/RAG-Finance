@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import { invalidateLlmQueries, queryKeys } from "@/hooks/use-api";
 import { toApiError } from "@/lib/api/client";
+import { toastError } from "@/lib/api/error-toast";
 import {
   createLlmConnection,
   deleteLlmConnection,
@@ -25,8 +26,7 @@ import type {
 export type SaveConnectionInput = { id: null; body: LlmConnectionCreate } | { id: string; body: LlmConnectionUpdate };
 
 function showError(error: unknown) {
-  const apiError = toApiError(error);
-  toast.error(apiError.message, { description: apiError.suggestedAction ?? undefined });
+  toastError(error);
 }
 
 /** A key that no longer exists (deleted elsewhere, or a page loaded before a server change): reload the list. */

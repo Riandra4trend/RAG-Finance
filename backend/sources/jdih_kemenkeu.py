@@ -31,6 +31,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote, unquote, urljoin
 
+from backend.core import error_codes as codes
+from backend.core import messages
 from backend.core.errors import ProcessingError
 from backend.ingestion.legal_metadata import (
     TYPE_ISSUERS,
@@ -142,9 +144,9 @@ class JdihKemenkeuCrawler(SourceCrawler):
                     # like a complete crawl and flag the unseen documents as removed.
                     if page.total != 0:
                         raise ProcessingError(
-                            f"JDIH Kemenkeu listing '{form}' page {page_number} has no readable results.",
+                            messages.JDIH_LISTING_UNREADABLE.format(form=form, page=page_number),
                             stage="discover",
-                            code="unexpected_listing",
+                            code=codes.UNEXPECTED_LISTING,
                             details={"url": response.url},
                         )
                     break
@@ -183,9 +185,9 @@ class JdihKemenkeuCrawler(SourceCrawler):
                 # Ending at the page cap would look like a complete crawl and flag the
                 # documents beyond it as removed.
                 raise ProcessingError(
-                    f"JDIH Kemenkeu listing '{form}' has more than {MAX_PAGES_PER_FORM} pages.",
+                    messages.JDIH_LISTING_TRUNCATED.format(form=form, pages=MAX_PAGES_PER_FORM),
                     stage="discover",
-                    code="listing_truncated",
+                    code=codes.LISTING_TRUNCATED,
                     details={"page_count": page.page_count, "page_size": PAGE_SIZE},
                 )
 
@@ -476,7 +478,7 @@ def _clean_list(values: object) -> list[str]:
 
 DEFINITION = SourceDefinition(
     key="jdih_kemenkeu",
-    name="Kementerian Keuangan — JDIH",
+    name="Kementerian Keuangan (JDIH)",
     issuer="Kementerian Keuangan",
     domain="tax",
     source_type="official_regulator",

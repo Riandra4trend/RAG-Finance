@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState, ErrorState } from "@/components/ui/states";
 import { queryKeys } from "@/hooks/use-api";
 import { listResources, type ResourceQuery } from "@/lib/api/endpoints";
-import { formatDateTime, formatNumber } from "@/lib/format";
+import { formatDateTime, formatNumber, NOT_SET } from "@/lib/format";
 import { safeExternalUrl } from "@/lib/url";
 
 const QUERY: ResourceQuery = { crawl_status: ["failed"], page: 1, page_size: 10, sort: "updated" };
@@ -68,12 +68,12 @@ export function FailedDocuments({ total }: { total: number }) {
                       {item.processing_error}
                     </p>
                   ) : (
-                    "—"
+                    NOT_SET
                   )}
                 </td>
                 <td className="whitespace-nowrap px-3 py-2.5 text-xs">{formatDateTime(item.last_processed_at)}</td>
                 <td className="px-3 py-2.5 text-xs">
-                  {safeExternalUrl(item.url) ? <ExternalLink href={item.url}>Open</ExternalLink> : "—"}
+                  {safeExternalUrl(item.url) ? <ExternalLink href={item.url}>Open</ExternalLink> : NOT_SET}
                 </td>
               </tr>
             ))}

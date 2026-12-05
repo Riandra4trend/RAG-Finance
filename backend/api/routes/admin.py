@@ -5,6 +5,8 @@ from sqlalchemy import func, select
 
 from backend.api.dependencies import get_container
 from backend.auth.dependencies import CurrentUser, require_admin
+from backend.core import error_codes as codes
+from backend.core import messages as messages_text
 from backend.core.container import Container
 from backend.core.errors import AppError, NotFoundError
 from backend.db.models import RetrievalLog
@@ -67,7 +69,7 @@ async def log_detail(
     async with container.database.session() as session:
         log = await session.get(RetrievalLog, log_id)
     if log is None:
-        raise NotFoundError("Log entry not found.")
+        raise NotFoundError(messages_text.LOG_ENTRY_NOT_FOUND)
     return LogDetail(
         **_summary(log),
         user_id=log.user_id, conversation_id=log.conversation_id, message_id=log.message_id,
@@ -90,7 +92,9 @@ async def debug_retrieve(
     from datetime import date
 
     if body.domain is not None and body.domain not in DOMAINS:  # None: routed as in the chat
-        raise AppError(f"Unknown knowledge domain '{body.domain}'.", code="invalid_domain", status_code=422)
+        raise AppError(
+            messages_text.UNKNOWN_DOMAIN.format(domain=body.domain), code=codes.INVALID_DOMAIN, status_code=422
+        )
     configured_mode = container.settings.query_planner_mode
     planner_mode = configured_mode if body.use_planner else quota_free_mode(configured_mode)
     result = await container.retrieval.retrieve_question(

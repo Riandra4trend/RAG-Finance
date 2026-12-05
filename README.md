@@ -1,4 +1,4 @@
-# RAG Finance — Indonesian Finance & Tax Regulatory Research
+# RAG Finance: Indonesian Finance & Tax Regulatory Research
 
 A retrieval-augmented research assistant for Indonesian **finance** (Bank Indonesia, OJK,
 SIKePO) and **tax** (Direktorat Jenderal Pajak) regulations. Answers are grounded in
@@ -26,6 +26,7 @@ indexed sources do not contain enough evidence.
 11. [Deployment](#deployment)
 12. [Security](#security)
 13. [Troubleshooting](#troubleshooting)
+14. [Contributing](#contributing)
 
 ---
 
@@ -75,11 +76,11 @@ Official source ─► crawler.discover (listing + pagination) ─► upsert doc
 
 | Key | Source | Domain | What is collected |
 |---|---|---|---|
-| `bi_jdih` | [JDIH Bank Indonesia](https://jdih.bi.go.id/Web/DaftarPeraturan) | finance | PBI, PADG, SEBI, related laws — official status (Berlaku/Tidak Berlaku) and succession links (mengubah/mencabut/diubah/dicabut) |
-| `ojk_regulasi` | [OJK Regulasi](https://ojk.go.id/id/regulasi/) | finance | POJK, SEOJK, PADK, Bapepam rules, laws — all pages via ASP.NET postbacks; attachments, FAQs and official abstracts |
+| `bi_jdih` | [JDIH Bank Indonesia](https://jdih.bi.go.id/Web/DaftarPeraturan) | finance | PBI, PADG, SEBI and related laws, with the official status (Berlaku/Tidak Berlaku) and succession links (mengubah/mencabut/diubah/dicabut) |
+| `ojk_regulasi` | [OJK Regulasi](https://ojk.go.id/id/regulasi/) | finance | POJK, SEOJK, PADK, Bapepam rules and laws from every listing page (ASP.NET postbacks), with attachments, FAQs and official abstracts |
 | `sikepo` | [SIKePO OJK](https://sikepo.ojk.go.id/SIKEPO/) | finance | Codified applicable banking provisions per bank category (incl. BI rules still applicable to banks) |
-| `djp_peraturan` | [DJP Peraturan](https://pajak.go.id/id/peraturan) | tax | UU, Perpu, PP, Perpres, PMK, KMK, PER/KEP Dirjen Pajak — status (Aktif/Dicabut) and tax categories (KUP, PPh, PPN, PBB, BPHTB, Bea Meterai) |
-| `jdih_kemenkeu` | [JDIH Kementerian Keuangan](https://jdih.kemenkeu.go.id/search) | tax | The tax part of the Ministry of Finance catalogue: UU, Perpu, PP, Perpres, PMK, KMK and DJP rules whose title, themes or field labels name a tax — status (Berlaku/Dicabut), succession history (mencabut/mengubah/dicabut dengan) and the official full-text PDFs, plus rules numbered by DJP's unit (PMK.03, KMK.04 until 2000, KMK.03 from 2001). It overlaps `djp_peraturan`: rules both catalogues list are processed and embedded once per source (retrieval keeps one copy per article), and it adds the files DJP lists without text (e.g. PMK 81/2024, which revoked KMK 282/KMK.04/1997 on the share-sale tax). Enabled by default; remove it from `SOURCES_ENABLED` to skip the duplicate work |
+| `djp_peraturan` | [DJP Peraturan](https://pajak.go.id/id/peraturan) | tax | UU, Perpu, PP, Perpres, PMK, KMK and PER/KEP Dirjen Pajak, with the status (Aktif/Dicabut) and tax categories (KUP, PPh, PPN, PBB, BPHTB, Bea Meterai) |
+| `jdih_kemenkeu` | [JDIH Kementerian Keuangan](https://jdih.kemenkeu.go.id/search) | tax | The tax part of the Ministry of Finance catalogue: UU, Perpu, PP, Perpres, PMK, KMK and DJP rules whose title, themes or field labels name a tax, with the status (Berlaku/Dicabut), succession history (mencabut/mengubah/dicabut dengan) and the official full-text PDFs, plus rules numbered by DJP's unit (PMK.03, KMK.04 until 2000, KMK.03 from 2001). It overlaps `djp_peraturan`: rules both catalogues list are processed and embedded once per source (retrieval keeps one copy per article), and it adds the files DJP lists without text (e.g. PMK 81/2024, which revoked KMK 282/KMK.04/1997 on the share-sale tax). Enabled by default; remove it from `SOURCES_ENABLED` to skip the duplicate work |
 | `upload_finance` / `upload_tax` | Admin uploads | both | PDF, DOCX, TXT, MD, HTML |
 
 Crawlers identify themselves honestly, respect `robots.txt`, rate-limit per host, only talk
@@ -91,27 +92,27 @@ fails to send).
 
 ## Quick start
 
-Prerequisites: Docker, Python 3.10+, Node.js 20+ (22/24 tested). Optional: Tesseract with
-Indonesian language data for scanned PDFs (`brew install tesseract tesseract-lang` or
-`apt install tesseract-ocr tesseract-ocr-ind`).
+Prerequisites: Docker, Python 3.10+, Node.js 22.12+ (22 and 24 tested; Vitest 5 needs
+22.12 or later) and GNU make. Optional: Tesseract with Indonesian language data for scanned
+PDFs (`brew install tesseract tesseract-lang` or `apt install tesseract-ocr tesseract-ocr-ind`).
+Every command runs from the repository root; `make help` lists the targets, and each one is a
+single command that also works without make.
 
 ```bash
 # 1. Database
-docker compose up -d db
+make db                                   # docker compose up -d db
 
 # 2. Backend
 cp .env.example .env                      # then edit (see Configuration)
 python -m venv .venv && source .venv/bin/activate    # or: conda activate RAG-Finance
-pip install -r backend/requirements-dev.txt
-alembic -c backend/alembic.ini upgrade head
-python -m backend.scripts.create_user --email you@example.com --role admin   # when AUTH_ENABLED=true
-uvicorn backend.main:app --reload --port 8000
+make install                              # backend dev dependencies and npm --prefix frontend ci
+make db-migrate                           # python -m alembic -c backend/alembic.ini upgrade head
+make admin EMAIL=you@example.com          # first admin, when AUTH_ENABLED=true (asks for a password)
+make api                                  # python -m uvicorn backend.main:app --reload --port 8000
 
 # 3. Frontend (new terminal)
-cd frontend
-cp .env.example .env.local                # NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
-npm install
-npm run dev                               # http://localhost:3010 (the Docker frontend uses :3000)
+cp frontend/.env.example frontend/.env.local   # NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
+make web                                  # http://localhost:3010 (the Docker frontend uses :3000)
 
 # 4. Build the knowledge base (admin UI: Admin → "Initialize Vector DB", or CLI):
 python -m backend.scripts.ingest initialize                 # full crawl of all sources (hours)
@@ -201,6 +202,8 @@ All settings live in `backend/config/settings.py` and are read from environment 
 
 | Group | Variables |
 |---|---|
+| Application | `APP_ENV` (`development`, `test` or `production`), `APP_VERSION` (only where the root `package.json` is not next to the code, such as the Docker image), `CORS_ORIGINS` |
+| Observability | `LOG_LEVEL` (unset: `INFO` in production, `DEBUG` elsewhere), `LOG_RETRIEVAL_CONTEXT`; see [docs/operations/logging.md](docs/operations/logging.md) |
 | Security | `SECRET_KEY` (required in production), `AUTH_ENABLED`, `BOOTSTRAP_ADMIN_EMAIL/PASSWORD`, `RATE_LIMIT_*` |
 | Database | `DATABASE_URL`, `FTS_CONFIG` |
 | LLM | API keys, chat models, default and fallback models: **Settings** only. `.env`: `GEMINI_REASONING_EFFORT`, `GEMINI_THINKING_TOKENS`, `LLM_FIRST_TOKEN_TIMEOUT_SECONDS`, `LLM_TEMPERATURE`, `LLM_MAX_OUTPUT_TOKENS`, `LLM_PRICING` |
@@ -212,32 +215,32 @@ All settings live in `backend/config/settings.py` and are read from environment 
 | Memory | `MEMORY_RECENT_MESSAGES`, `MEMORY_SUMMARIZE_AFTER_MESSAGES`, `MEMORY_SUMMARY_MODE`, `QUERY_REWRITE_MODE` |
 | Answer policy | `GENERAL_KNOWLEDGE_FALLBACK` (false: explicit no-answer; true: labelled, uncited general-knowledge answer when the indexed sources do not answer) |
 
-The application refuses to start with `APP_ENV=production` if authentication is disabled
-or `SECRET_KEY` is missing/short. API keys never reach the frontend.
+The application refuses to start with `APP_ENV=production` if authentication is disabled,
+`SECRET_KEY` is missing or short, or `DEBUG` is true. API keys never reach the frontend.
 
 ---
 
 ## Database & vector index
 
 * `docker compose up -d db` starts `pgvector/pgvector:pg17` (port `5432`, user/password/db
-  `ragfinance`, override with `POSTGRES_*`).
-* Schema changes are Alembic migrations: `alembic -c backend/alembic.ini upgrade head`.
+  `ragfinance`, override with `POSTGRES_*`)
+* Schema changes are Alembic migrations: `alembic -c backend/alembic.ini upgrade head`
 * **Documents vs versions vs regulation succession.** A `document` is the stable identity
   of a regulation record at one source. A new `document_version` is created only when the
   official file changes (combined SHA-256 of the files); chunks always belong to the
   latest version, older versions keep their hashes for audit. Amendments/revocations
   between regulations are `document_relations`; `status` (`active`/`inactive`/`revoked`/
   `unknown`) is only ever set from an explicit statement (the source's status field, or a
-  full revocation clause in another regulation) — never from a publication date.
+  full revocation clause in another regulation), never from a publication date
 * **Vectors.** `chunk_embeddings(chunk_id, model_key, embedding)` stores one vector per
   chunk *per embedding model*. Each model gets a partial HNSW expression index
   (`embedding::vector(<dim>)`, or `halfvec` above 2,000 dimensions). Switching models needs
   no migration; old vectors keep serving until the new ones are complete, and identical
   chunk text is never embedded twice (reuse by content hash). `embedding_cache` keeps the
   vectors of a document that is not indexed yet (saved per embedding request, removed once
-  the document's chunks are written), so a quota stop never wastes quota already spent.
+  the document's chunks are written), so a quota stop never wastes quota already spent
 * **Keywords.** `document_chunks.search_vector` is a generated `tsvector` (heading weighted
-  above body text) with a GIN index.
+  above body text) with a GIN index
 
 ---
 
@@ -272,8 +275,8 @@ Documents the official source lists but does not publish (HTTP 404, non-public p
 metadata-only pages) are marked **skipped** with their metadata kept. Scanned PDFs need
 Tesseract; install it and click *Retry failed*.
 
-Documents are processed by legal hierarchy — UU/Perpu, then PP, Perpres, PMK/POJK/PBI,
-PER-DJP/PADG/PADK, circulars, decrees — in force before revoked and newest first within a
+Documents are processed by legal hierarchy (UU/Perpu, then PP, Perpres, PMK/POJK/PBI,
+PER-DJP/PADG/PADK, circulars, decrees), in force before revoked and newest first within a
 type, so the core laws are indexed first. *Retry failed* handles tax sources first.
 
 ### Embedding quota (Gemini free tier)
@@ -286,7 +289,7 @@ and the daily quota resets at **midnight Pacific** (07:00/08:00 UTC). In practic
 roughly **10 documents a day**: the 80-document trial crawl needs about 7,934 texts (about
 2.3M estimated tokens), roughly 8 days of free quota, and a full crawl months. For a full
 crawl enable billing (Gemini Embedding 2: $0.20 per 1M input tokens, $0.10 with the Batch
-API — the trial is about $0.46).
+API; the trial is about $0.46).
 
 How the backend copes:
 
@@ -294,22 +297,22 @@ How the backend copes:
   minute (`EMBEDDING_REQUESTS_PER_MINUTE`, `EMBEDDING_TOKENS_PER_MINUTE`; 0 = unlimited)
   and splits requests that would not fit a minute. Free tier: `90` / `25000`, with
   `INGESTION_CONCURRENCY=2`, `INGESTION_PARALLEL_SOURCES=false` and `djp_peraturan` listed
-  first in `SOURCES_ENABLED`.
+  first in `SOURCES_ENABLED`
 - **HTTP 429** pauses every worker for Google's `retryDelay` (with jitter) and is retried
-  for up to `EMBEDDING_RATE_LIMIT_MAX_WAIT_SECONDS` (15 minutes).
+  for up to `EMBEDDING_RATE_LIMIT_MAX_WAIT_SECONDS` (15 minutes)
 - **Daily quota exhausted**: the job stops with *completed with errors* ("Embedding quota
   exhausted (resets …)"); the documents it did not finish stay **pending**, so the next
   *Update Vector DB* continues them. Uploads (and documents a *Retry failed* job did not
   reach) are marked or stay **failed** instead, and *Retry failed* resumes them after the
   reset; the job message names the action to run. `EMBEDDING_DAILY_QUOTA_ACTION=wait` (or the CLI flag
-  `--wait-for-quota`) sleeps until the reset instead; the job keeps its heartbeat alive.
+  `--wait-for-quota`) sleeps until the reset instead; the job keeps its heartbeat alive
 - **Nothing paid for is lost**: vectors are saved after every successful request
   (`embedding_cache`) and reused when the document is processed again; files kept by
-  `STORAGE_RETAIN_DOWNLOADS` are read back instead of downloaded again.
+  `STORAGE_RETAIN_DOWNLOADS` are read back instead of downloaded again
 - The **full provider error** (quota id, metric, limit, retry delay) is stored in
-  `ingestion_errors.details`, so per-minute and per-day limits can be told apart.
+  `ingestion_errors.details`, so per-minute and per-day limits can be told apart
 - **Chat** never waits more than `EMBEDDING_QUERY_MAX_WAIT_SECONDS` (10 s) for the quota: it
-  answers from keyword, identifier and article search instead.
+  answers from keyword, identifier and article search instead
 
 Tax first on a free key (documents already `failed` need *Retry failed*; *Update* only
 picks up `pending` ones):
@@ -356,8 +359,8 @@ question ─► conversation memory (summary + recent turns; follow-ups rewritte
          ─► sufficiency gate ── no evidence ─► explicit "Saya belum menemukan dasar hukum yang cukup…"
                                                 (no LLM call; closest sources shown)
                                    with GENERAL_KNOWLEDGE_FALLBACK=true instead: a separate
-                                   general-knowledge prompt answers, labelled "Jawaban umum —
-                                   belum diverifikasi…", without citations, closest sources shown
+                                   general-knowledge prompt answers, labelled "Jawaban umum"
+                                   (not verified), without citations, closest sources shown
          ─► amended articles: an article the evidence holds or cites ("tarif Pasal 17 UU PPh")
             that a later indexed regulation restates (UU HPP "Pasal 3 › Pasal 17") brings in
             the latest amended wording found (≤ CONTEXT_MAX_AMENDMENT_CHUNKS, one indexed
@@ -374,7 +377,7 @@ question ─► conversation memory (summary + recent turns; follow-ups rewritte
   user's own figures step by step (worked examples; tax rates of UU PPh as amended by UU
   HPP); separate *what the provision states* / *interpretation* / *practical explanation* /
   *uncertainty*; describe a regulation as in force only when its status says so; warn about
-  amendments; structured answers for compliance questions.
+  amendments; structured answers for compliance questions
 * **Amended articles** (`backend/retrieval/amendments.py`): laws are amended by restating
   articles inside a later regulation (UU HPP restates UU PPh Pasal 17 with the 22% corporate
   rate). After the sufficiency gate, each article held by the evidence, and up to two
@@ -397,36 +400,36 @@ question ─► conversation memory (summary + recent turns; follow-ups rewritte
   holding its ayat, and tell the model to answer from the older text first when the question
   names that regulation by number. The trace (`amendments`, `amendments_skipped`,
   `amendments_displaced`, the `amendment_displaced` removal reason) shows what was pulled in
-  Admin → Debug and, per context item, in Admin → Logs.
+  Admin → Debug and, per context item, in Admin → Logs
 * **Answer modes**: every answer is `grounded` (cited from the evidence), `no_answer` or,
   only with `GENERAL_KNOWLEDGE_FALLBACK=true`, `general`. It is sent in the `done` event
   (after an `answer_mode` event whenever the answer switches away from grounded), stored in
   the message metadata and in `retrieval_logs.status` (`success` / `no_evidence` /
   `general`). A general answer costs one extra LLM call; if that call fails, the no-answer
-  is shown with a warning.
+  is shown with a warning
 * **Prompt-injection defence**: retrieved and uploaded documents are wrapped in
   `<evidence>` with delimiter characters neutralised and are declared untrusted data whose
-  instructions must never be followed.
+  instructions must never be followed
 * **Observability**: every request writes a `retrieval_logs` row (query, rewrite, analysis,
   candidates with vector/keyword ranks, features and scores, final context, model,
   latencies per stage, tokens, cost, citations, warnings). Admins inspect it in
-  **Admin → Logs** (full debug trace) and can run retrieval alone in **Admin → Debug**.
+  **Admin → Logs** (full debug trace) and can run retrieval alone in **Admin → Debug**
 
 ---
 
 ## Using the application
 
-* **Chat** — pick the knowledge domain (**Finance / Keuangan** or **Tax / Perpajakan**),
+* **Chat**: pick the knowledge domain (**Finance / Keuangan** or **Tax / Perpajakan**),
   ask in Indonesian or English. Answers stream with visible steps, inline citation chips
   and a Sources panel (document, Pasal, page, status, amendments, *Open official document*).
-  Copy, regenerate, feedback, rename/delete conversations, suggested questions.
-* **Resources** — every indexed document with filters (source, domain, type, status,
-  processing status, year), metadata, relations, versions, chunk preview and errors.
-* **Search** — hybrid search over the corpus without the LLM.
-* **Admin** — vector DB controls and live job progress, source health, statistics
+  Copy, regenerate, feedback, rename/delete conversations, suggested questions
+* **Resources**: every indexed document with filters (source, domain, type, status,
+  processing status, year), metadata, relations, versions, chunk preview and errors
+* **Search**: hybrid search over the corpus without the LLM
+* **Admin**: vector DB controls and live job progress, source health, statistics
   (documents, chunks, vector index, queries, latency, tokens, cost, feedback), uploads,
-  retrieval logs and the RAG debugger.
-* **Settings** (admins) — LLM providers & API keys. Add a row per key: pick the provider
+  retrieval logs and the RAG debugger
+* **Settings** (admins): LLM providers & API keys. Add a row per key: pick the provider
   (OpenAI, Anthropic, Google Gemini, DeepSeek, Qwen, OpenRouter, Mistral, xAI, Groq, or a
   custom OpenAI-compatible base URL such as Ollama), paste the key, click *Test & load
   models* and tick the models to offer. The chat model picker then shows only the models of
@@ -436,7 +439,7 @@ question ─► conversation memory (summary + recent turns; follow-ups rewritte
   in the database with a key derived from `SECRET_KEY` (without `SECRET_KEY` nothing can be
   stored; if it changes, keys must be entered again) and are never sent back to the browser
   - only their last four characters. This is the only place chat keys come from:
-  `GEMINI_API_KEY` / `OPENROUTER_API_KEY` in `.env` are used for embeddings only.
+  `GEMINI_API_KEY` / `OPENROUTER_API_KEY` in `.env` are used for embeddings only
 
 API documentation (development): `http://localhost:8000/docs`.
 
@@ -450,13 +453,13 @@ API documentation (development): `http://localhost:8000/docs`.
    * `discover(known, full, limit)` → yields `DiscoveredDocument` from the official listing
      (handle pagination; stop early when `full=False` and pages are known/unchanged);
    * `enrich(snapshot)` → `EnrichedDocument(updates, relations, files)` with detail metadata,
-     succession links and the official file URL(s).
+     succession links and the official file URL(s)
 2. Export a `DEFINITION = SourceDefinition(key, name, issuer, domain, source_type,
-   authority_score, base_url, description, allowed_hosts, crawler_class)`.
-3. Register it in `backend/sources/registry.py` and add the key to `SOURCES_ENABLED`.
-4. Add parser tests with small HTML fixtures, then run *Update Vector DB*.
+   authority_score, base_url, description, allowed_hosts, crawler_class)`
+3. Register it in `backend/sources/registry.py` and add the key to `SOURCES_ENABLED`
+4. Add parser tests with small HTML fixtures, then run *Update Vector DB*
 
-Everything else — versioning, chunking, embeddings, retrieval, citations, UI — works
+Everything else (versioning, chunking, embeddings, retrieval, citations, UI) works
 unchanged. Candidate additional tax/legal sources: JDIH Nasional (jdihn.go.id) and the
 Ditjen PP database (peraturan.go.id), both reachable and robots-permitted. JDIH BPK
 (peraturan.bpk.go.id) serves a Cloudflare bot challenge to automated clients, so it is
@@ -464,24 +467,33 @@ not crawled: this project's crawlers identify themselves and never evade bot pro
 
 **New domain** (e.g. insurance, capital markets)
 
-1. Add a `Domain` in `backend/domains.py` (label, description, suggested questions).
-2. Assign sources to it (`SourceDefinition.domain`).
-3. Optionally extend `backend/retrieval/glossary.py` with domain vocabulary/hints.
+1. Add a `Domain` in `backend/domains.py` (label, description, suggested questions)
+2. Assign sources to it (`SourceDefinition.domain`)
+3. Optionally extend `backend/retrieval/glossary.py` with domain vocabulary/hints
 
 ---
 
 ## Tests
 
 ```bash
-# Backend (uses a separate database; never the one being ingested)
-docker exec rag-finance-db-1 psql -U ragfinance -d ragfinance -c "CREATE DATABASE ragfinance_test"
-DATABASE_URL=postgresql+psycopg://ragfinance:ragfinance@localhost:5432/ragfinance_test \
-  alembic -c backend/alembic.ini upgrade head
-python -m pytest backend/tests -q
+# Backend unit tests: no database needed
+make test-backend                         # python -m pytest backend/tests/unit -q
 
-# Frontend
-cd frontend && npm run typecheck && npm run lint && npm test && npm run build
+# Backend integration tests: a separate database, never the one being ingested
+make test-db                              # creates and migrates ragfinance_test in the Docker db
+make test-integration                     # python -m pytest backend/tests/integration -q
+
+# Lint and frontend
+make lint                                 # ruff, ESLint, and Biome on the files in frontend/biome.json
+make typecheck test-frontend build        # npm --prefix frontend run typecheck, test and build
+
+make ci                                   # everything CI runs
 ```
+
+`backend/tests/conftest.py` refuses any database whose name does not end in `_test`, and
+skips the integration tests when `ragfinance_test` is missing. CI
+(`.github/workflows/ci.yml`) runs ruff, the backend unit tests and the frontend typecheck,
+tests, lint and build on every pull request and on pushes to `development` and `main`.
 
 ---
 
@@ -503,26 +515,45 @@ accuracy, latency p50/p95; in full mode also citation validity/correctness, unve
 references, required-term coverage, grounded refusal rate (answers that only say the
 evidence does not answer), LLM-judged faithfulness/relevance, tokens and cost.
 Reports are written to `backend/evaluation/reports/`. Use them to tune `RANKING_WEIGHT_*`,
-chunk sizes and the reranker — a good-looking answer is not evidence of a good RAG system.
+chunk sizes and the reranker: a good-looking answer is not evidence of a good RAG system.
 
 ---
 
 ## Deployment
 
+Production runs in two places. The full runbook, including every production variable, is
+[docs/operations/deployment.md](docs/operations/deployment.md).
+
+| Part | Runs on | Address |
+|---|---|---|
+| Web app | Cloudflare Workers (Next.js through OpenNext) | `https://rag.weaveward.com` |
+| API and database | A DigitalOcean Droplet with Docker Compose, reached through a Cloudflare Tunnel | `https://rag-api.weaveward.com` |
+
 ```bash
-# Set SECRET_KEY, AUTH_ENABLED=true, BOOTSTRAP_ADMIN_* in .env, then (and add an LLM key in Settings):
-docker compose --profile app up -d --build
+# On the Droplet: production settings in .env.production (see the runbook), then
+make prod-up        # builds the API image tagged with the package.json version; starts db, backend, cloudflared
 ```
 
-* `backend/Dockerfile`: Python 3.12 slim + Tesseract (`ind`, `eng`); runs migrations, then
-  uvicorn. Health: `GET /health`; readiness (DB): `GET /health/ready`.
-* `frontend/Dockerfile`: Next.js standalone build (`NEXT_PUBLIC_API_BASE_URL` build arg).
-* Put both behind HTTPS on the same registrable domain (e.g. `app.example.com` and
-  `api.example.com`) so the session cookie (`HttpOnly`, `SameSite=Lax`, `Secure` in
-  production) works; set `CORS_ORIGINS` to the frontend origin.
-* Scheduled sync: run `python -m backend.scripts.ingest update` from cron (e.g. nightly)
-  and `--full-scan` weekly to detect removed documents.
-* The rate limiter is per process; with several replicas add limits at the proxy.
+* Both hosts share the registrable domain `weaveward.com`, so the session cookie
+  (`HttpOnly`, `SameSite=Lax`, `Secure` in production) set by the API is sent with the web
+  app's requests. Set `CORS_ORIGINS=https://rag.weaveward.com`, and build the web app with
+  `NEXT_PUBLIC_API_BASE_URL=https://rag-api.weaveward.com`
+* Nothing on the Droplet listens on a public port: `cloudflared` connects out to Cloudflare,
+  and the database has no published port at all
+* `backend/Dockerfile`: Python 3.12 slim with Tesseract (`ind`, `eng`); it applies the
+  migrations, then starts uvicorn. Liveness `GET /health` (with the version), readiness
+  `GET /health/ready` (the database). The web app answers `GET /health` with its own version
+* The web app is deployed with `make web-deploy`, which builds it against
+  `https://rag-api.weaveward.com` and publishes it to the Worker. Run it from WSL, macOS or
+  Linux (an OpenNext build made on Windows is refused), or let Cloudflare Workers Builds
+  build it from the repository
+* The tool is private, so neither host is indexed: both serve a `robots.txt` that disallows
+  everything and send `X-Robots-Tag: noindex, nofollow` on every response
+* Scheduled sync: run `python -m backend.scripts.ingest update` from cron nightly and
+  `--full-scan` weekly to detect removed documents
+* The rate limiter is per process; with several replicas add limits at the proxy
+* `make up` (`docker compose --profile app up -d --build`) still runs the whole stack on one
+  machine, frontend included, for local checks
 
 ---
 
@@ -537,18 +568,39 @@ the frontend, prompt-injection defence for all document content, and a productio
 check that refuses unsafe configuration. LLM API keys added in Settings are admin-only,
 write-only and encrypted at rest (Fernet, key derived from `SECRET_KEY`).
 
+Error responses carry a stable code, a message written for a person and the request id,
+never exception text, provider responses, SQL or internal addresses. Logs are structured and
+redact credentials, email addresses, phone numbers and SQL parameters before they are written
+(see [docs/operations/logging.md](docs/operations/logging.md)).
+
 ---
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| Chat shows "Missing LLM API key" | Add a key in Settings → LLM providers & API keys; retrieval and search work without it. |
+| Chat says "No language model is configured yet." | An administrator adds an API key in Settings → LLM providers & API keys; retrieval and search work without one. |
 | Many "HTTP 429" embedding failures with Gemini | Free-tier quota: set `EMBEDDING_REQUESTS_PER_MINUTE=90` / `EMBEDDING_TOKENS_PER_MINUTE=25000`, lower `INGESTION_CONCURRENCY`, run *Retry failed* for old failures and *Update Vector DB* after the reset (midnight Pacific), or enable billing. See [Embedding quota](#embedding-quota-gemini-free-tier). |
 | Job ends "Embedding quota exhausted (resets …)" | The daily embedding quota ran out; unfinished documents stay `pending`. Run *Update Vector DB* after the reset, or the CLI with `--wait-for-quota`. |
 | Search errors about embeddings | `EMBEDDING_PROVIDER`/`DIMENSION` must match an indexed model; run *Update Vector DB* after changing them. |
-| Admin shows "re-index required" | The configured embedding model differs from the indexed one — run *Re-index*. |
+| Admin shows "re-index required" | The configured embedding model differs from the indexed one: run *Re-index*. |
 | Many "no text" failures | Scanned PDFs: install Tesseract with Indonesian data, then *Retry failed*. |
 | `CERTIFICATE_VERIFY_FAILED` for a source | The server sends an incomplete chain; add the public intermediate to `backend/certs/extra-intermediates.pem`. |
 | A job looks stuck | Jobs with a stale heartbeat are marked *interrupted* at start-up; run *Update Vector DB* to resume. |
 | Port 8000/3000 already in use | Run uvicorn/Next on other ports and set `NEXT_PUBLIC_API_BASE_URL` / `CORS_ORIGINS` accordingly. |
+| An error message shows a reference ID | It is the request id of the failed request. Search the API logs for it: `make prod-logs` in production, `docker compose logs backend` or the uvicorn terminal locally. |
+| Sign-in returns to the login page in production | The web app is not served from `https://rag.weaveward.com` (a `*.workers.dev` address cannot receive the session cookie), or `CORS_ORIGINS` does not list that exact origin. |
+| Every request fails as unreachable in production | The web app was built with the wrong `NEXT_PUBLIC_API_BASE_URL` (a build outside CI accepts `http://localhost`). Rebuild it with `https://rag-api.weaveward.com` and redeploy. |
+| Cloudflare answers HTTP 524 | A request was silent for 100 seconds. Chat uses the streaming endpoint, whose heartbeats keep it open; see the deployment runbook. |
+
+---
+
+## Contributing
+
+[AGENTS.md](AGENTS.md) holds the rules every contributor and coding agent follows: what to
+read before changing a file, the logging and error policy, the Python and TypeScript
+conventions, no em dashes, a version bump in the root `package.json` with every change, and
+pull requests without AI attribution. Pull requests use
+`.github/PULL_REQUEST_TEMPLATE.md`, reviews use `.github/PULL_REQUEST_REVIEW_TEMPLATE.md`,
+and `make hooks` installs the git hooks from `lefthook.yml`: an em dash check before each
+commit, and ruff, the backend unit tests and the frontend checks before each push.

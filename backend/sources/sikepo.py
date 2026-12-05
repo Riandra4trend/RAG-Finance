@@ -167,7 +167,7 @@ def parse_grid_rows(html: str) -> list[DiscoveredDocument]:
 
 DEFINITION = SourceDefinition(
     key="sikepo",
-    name="OJK — SIKePO",
+    name="OJK (SIKePO)",
     issuer="Otoritas Jasa Keuangan",
     domain="finance",
     source_type="official_codification",

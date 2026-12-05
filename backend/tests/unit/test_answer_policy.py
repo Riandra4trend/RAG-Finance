@@ -26,7 +26,7 @@ from backend.tests.helpers import make_candidate, make_evidence
 
 TODAY = date(2026, 9, 27)
 QUESTION = "Gaji saya 200 juta per bulan, berapa PPh 21?"
-LABEL_LINE = "> **Jawaban umum — belum diverifikasi dengan dokumen resmi yang terindeks.**"
+LABEL_LINE = "> **Jawaban umum: belum diverifikasi dengan dokumen resmi yang terindeks.**"
 
 
 def two_evidence():  # noqa: ANN201
@@ -279,7 +279,7 @@ def build(monkeypatch: pytest.MonkeyPatch, *, fallback: bool, sufficient: bool, 
     async def persist(**kwargs: Any) -> None:
         persisted.update(kwargs)
 
-    async def persist_failure(*args: Any) -> None:
+    async def persist_failure(*args: Any, **kwargs: Any) -> None:
         failures.append(args)
 
     rag._persist = persist  # type: ignore[method-assign]
@@ -737,7 +737,7 @@ async def test_no_supported_part_makes_one_general_call_with_anchors(monkeypatch
     assert system == prompts.GENERAL_SYSTEM_PROMPT + prompts.TAX_PRACTICAL_RULES
     related = user.split("<related_regulations>\n", 1)[1].split("\n</related_regulations>", 1)[0].splitlines()
     # a planned regulation the index does not hold is never presented as an indexed one
-    assert related[:2] == ["- PMK 131 Tahun 2018", "- UU 1 Tahun 2009 — UU 1"]
+    assert related[:2] == ["- PMK 131 Tahun 2018", "- UU 1 Tahun 2009, UU 1"]
     assert not any("PMK 64 Tahun 2022" in line for line in related)
     assert f"Bagian pertanyaan (jawab semuanya):\n1. {PART_1}" in user and "Bagian tanpa bukti" not in user
 

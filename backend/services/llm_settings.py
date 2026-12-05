@@ -4,6 +4,8 @@ import uuid
 from typing import Any
 from urllib.parse import urlparse
 
+from backend.core import error_codes as codes
+from backend.core import messages
 from backend.core.container import Container
 from backend.core.errors import AppError, NotFoundError
 from backend.db.models import LlmConnection, utcnow
@@ -21,18 +23,18 @@ from backend.schemas.api import DiscoverRequest, LlmConnectionCreate, LlmConnect
 
 def _provider(key: str) -> None:
     if key not in PROVIDERS:
-        raise AppError(f"Unknown LLM provider '{key}'.", code="unknown_provider", status_code=422)
+        raise AppError(messages.UNKNOWN_PROVIDER.format(provider=key), code=codes.UNKNOWN_PROVIDER, status_code=422)
 
 
 def _base_url(provider: str, base_url: str | None) -> str | None:
     value = (base_url or "").strip().rstrip("/") or None
     if value is None:
         if PROVIDERS[provider].base_url_required:
-            raise AppError("Enter the base URL of this OpenAI-compatible API.", code="base_url_required", status_code=422)
+            raise AppError(messages.BASE_URL_REQUIRED, code=codes.BASE_URL_REQUIRED, status_code=422)
         return None
     parsed = urlparse(value)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise AppError("The base URL must start with http:// or https://.", code="invalid_base_url", status_code=422)
+        raise AppError(messages.BASE_URL_INVALID, code=codes.INVALID_BASE_URL, status_code=422)
     return value
 
 
@@ -40,11 +42,10 @@ def _cipher(container: Container):  # noqa: ANN202
     cipher = key_cipher(container.settings)
     if cipher is None:
         raise AppError(
-            "API keys cannot be stored because SECRET_KEY is not set.",
-            code="key_storage_unavailable",
+            messages.KEY_STORAGE_UNAVAILABLE,
+            code=codes.KEY_STORAGE_UNAVAILABLE,
             status_code=409,
-            suggested_action="Set SECRET_KEY in .env (python -c \"import secrets; print(secrets.token_urlsafe(48))\") "
-            "and restart the backend.",
+            suggested_action=messages.KEY_STORAGE_UNAVAILABLE_ACTION,
         )
     return cipher
 
@@ -53,7 +54,7 @@ def _connection_id(value: str) -> uuid.UUID:
     try:
         return uuid.UUID(value)
     except ValueError as exc:
-        raise NotFoundError("LLM connection not found.") from exc
+        raise NotFoundError(messages.LLM_CONNECTION_NOT_FOUND) from exc
 
 
 def connection_view(row: LlmConnection, *, decryptable: bool) -> dict[str, Any]:
@@ -110,7 +111,7 @@ async def create_connection(container: Container, body: LlmConnectionCreate) -> 
     cipher = _cipher(container)
     api_key = body.api_key.strip()
     if not api_key:
-        raise AppError("Enter an API key.", code="api_key_required", status_code=422)
+        raise AppError(messages.API_KEY_REQUIRED, code=codes.API_KEY_REQUIRED, status_code=422)
     row = LlmConnection(
         provider=body.provider,
         label=(body.label or "").strip() or None,
@@ -136,7 +137,7 @@ async def update_connection(container: Container, connection_id: str, body: LlmC
     async with container.database.session() as session:
         row = await session.get(LlmConnection, row_id)
         if row is None:
-            raise NotFoundError("LLM connection not found.")
+            raise NotFoundError(messages.LLM_CONNECTION_NOT_FOUND)
         if "label" in fields:
             row.label = (body.label or "").strip() or None
         if "base_url" in fields:
@@ -164,7 +165,7 @@ async def delete_connection(container: Container, connection_id: str) -> None:
     async with container.database.session() as session:
         row = await session.get(LlmConnection, row_id)
         if row is None:
-            raise NotFoundError("LLM connection not found.")
+            raise NotFoundError(messages.LLM_CONNECTION_NOT_FOUND)
         await session.delete(row)
         await session.commit()
     container.llm.invalidate()
@@ -179,12 +180,12 @@ async def discover(container: Container, body: DiscoverRequest) -> dict[str, Any
         async with container.database.session() as session:
             row = await session.get(LlmConnection, _connection_id(body.connection_id))
         if row is None:
-            raise NotFoundError("LLM connection not found.")
+            raise NotFoundError(messages.LLM_CONNECTION_NOT_FOUND)
         if api_key is None:
             api_key = decrypt_key(key_cipher(container.settings), row.api_key_encrypted)
             if api_key is None:
                 return {"ok": False, "status": "undecryptable", "models": [],
-                        "error": "The stored key can no longer be decrypted: enter it again."}
+                        "error": messages.STORED_KEY_UNDECRYPTABLE}
         base_url = base_url if "base_url" in body.model_fields_set else row.base_url
     result = await discover_models(body.provider, api_key, _base_url(body.provider, base_url))
     if row is not None and result.status != "unverified":
@@ -206,10 +207,10 @@ async def set_preferences(container: Container, body: LlmPreferencesIn) -> dict[
     unknown = [model for model in [body.default_model, *body.fallback_models] if model and model not in catalog.endpoints]
     if unknown:
         raise AppError(
-            f"These models are not available: {', '.join(unknown)}.",
-            code="model_not_available",
+            messages.MODELS_NOT_AVAILABLE.format(models=", ".join(unknown)),
+            code=codes.MODEL_NOT_AVAILABLE,
             status_code=422,
-            suggested_action="Pick models of a provider that has an API key with those models enabled.",
+            suggested_action=messages.MODELS_NOT_AVAILABLE_ACTION,
         )
     await write_setting(container.database, DEFAULT_MODEL_SETTING, body.default_model)
     await write_setting(container.database, FALLBACK_MODELS_SETTING, list(dict.fromkeys(body.fallback_models)))

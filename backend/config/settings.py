@@ -13,7 +13,13 @@ from typing import Annotated, Any, Literal
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from backend.config.version import resolve_app_version
+
 CommaList = Annotated[list[str], NoDecode]
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+LOG_LEVEL_ALIASES = {"WARN": "WARNING", "FATAL": "CRITICAL"}
+PRODUCTION_LOG_LEVEL = "INFO"
+DEVELOPMENT_LOG_LEVEL = "DEBUG"
 
 
 def _split_list(value: Any) -> Any:
@@ -32,9 +38,13 @@ class Settings(BaseSettings):
     # --- Application -----------------------------------------------------------------
     app_name: str = "RAG Finance API"
     app_env: Literal["development", "test", "production"] = "development"
-    app_version: str = "1.0.0"
+    # The root package.json version wins; APP_VERSION is the fallback (the Docker image has no package.json).
+    app_version: str = ""
     debug: bool = False
-    log_level: str = "INFO"
+    # Empty: INFO in production, DEBUG elsewhere.
+    log_level: str = ""
+    # auto: JSON lines in production, readable lines elsewhere.
+    log_format: Literal["auto", "json", "pretty"] = "auto"
     api_prefix: str = "/api"
     cors_origins: CommaList = Field(
         default_factory=lambda: [
@@ -233,7 +243,7 @@ class Settings(BaseSettings):
     # --- Answer policy ---------------------------------------------------------------
     # false: explicit no-answer when the indexed sources do not answer (no LLM call).
     # true : one more LLM call with a separate prompt: a general-knowledge answer labelled
-    #        "Jawaban umum — belum diverifikasi ...", without citations.
+    #        "Jawaban umum: belum diverifikasi ...", without citations.
     general_knowledge_fallback: bool = False
     # Only with GENERAL_KNOWLEDGE_FALLBACK=true (no general knowledge at all otherwise): a cited
     # answer may cover the parts of the question no evidence answers in a labelled
@@ -383,11 +393,33 @@ class Settings(BaseSettings):
     def normalize_extensions(cls, value: list[str]) -> list[str]:
         return [item.lower().lstrip(".") for item in value]
 
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def normalize_log_level(cls, value: Any) -> Any:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            return value
+        name = value.strip().upper()
+        name = LOG_LEVEL_ALIASES.get(name, name)
+        if name and name not in LOG_LEVELS:
+            raise ValueError(f"LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}.")
+        return name
+
+    @model_validator(mode="after")
+    def resolve_defaults(self) -> "Settings":
+        if not self.log_level:
+            self.log_level = PRODUCTION_LOG_LEVEL if self.app_env == "production" else DEVELOPMENT_LOG_LEVEL
+        self.app_version = resolve_app_version(self.app_version)
+        return self
+
     @model_validator(mode="after")
     def validate_production_safety(self) -> "Settings":
         if self.app_env == "production":
             if not self.auth_enabled:
                 raise ValueError("AUTH_ENABLED must be true when APP_ENV=production.")
+            if self.debug:
+                raise ValueError("DEBUG must be false when APP_ENV=production (it sends tracebacks to clients).")
             if self.secret_key is None or len(self.secret_key.get_secret_value()) < 32:
                 raise ValueError(
                     "SECRET_KEY must be set to at least 32 characters when APP_ENV=production."

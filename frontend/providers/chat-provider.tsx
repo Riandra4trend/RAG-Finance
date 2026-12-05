@@ -14,9 +14,14 @@ import {
 } from "react";
 
 import { queryKeys, useConfig } from "@/hooks/use-api";
-import { toApiError } from "@/lib/api/client";
+import { ApiError, networkError, serverErrorReference, toApiError } from "@/lib/api/client";
+import { CLIENT_ERROR_CODE, isBrowserOffline } from "@/lib/api/http";
 import { redirectOnUnauthorized } from "@/lib/auth";
 import { streamChat } from "@/lib/api/endpoints";
+import { logFailure } from "@/lib/log/log-failure";
+import { LOG_EVENT } from "@/lib/log/log-event";
+import { logger } from "@/lib/log/logger";
+import { CHAT_MESSAGE } from "@/lib/messages/chat";
 import { resolveChatModel } from "@/lib/models";
 import type {
   AnalysisEvent,
@@ -84,11 +89,12 @@ const ChatContext = createContext<ChatContextValue | null>(null);
 
 let turnCounter = 0;
 
-function streamEndedError(): StreamErrorEvent {
+function streamEndedError(requestId: string | null): StreamErrorEvent {
   return {
-    code: "stream_interrupted",
-    message: "The answer stream ended before the answer was complete.",
-    suggested_action: "Retry the question.",
+    code: CLIENT_ERROR_CODE.STREAM_INTERRUPTED,
+    message: CHAT_MESSAGE.STREAM_ENDED,
+    suggested_action: CHAT_MESSAGE.STREAM_ENDED_ACTION,
+    request_id: requestId,
   };
 }
 
@@ -99,7 +105,13 @@ function toStreamError(error: unknown): StreamErrorEvent {
     message: apiError.message,
     stage: apiError.stage,
     suggested_action: apiError.suggestedAction,
+    request_id: serverErrorReference(apiError),
   };
+}
+
+function failedStreamError(error: unknown, streamOpened: boolean, requestId: string | null): StreamErrorEvent {
+  if (!streamOpened || error instanceof ApiError) return toStreamError(error);
+  return isBrowserOffline() ? toStreamError(networkError()) : streamEndedError(requestId);
 }
 
 export function ChatProvider({ children }: { children: ReactNode }) {
@@ -165,8 +177,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
       let conversationId = request.conversation_id ?? null;
       let finished = false;
+      let streamOpened = false;
+      let streamRequestId: string | null = null;
+      const rememberRequestId = (requestId: string | null): void => {
+        streamOpened = true;
+        streamRequestId = requestId;
+      };
       try {
-        for await (const event of streamChat(request, controller.signal)) {
+        for await (const event of streamChat(request, controller.signal, rememberRequestId)) {
           switch (event.event) {
             case "conversation": {
               conversationId = event.data.conversation_id;
@@ -237,18 +255,25 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                 status: "done",
               }));
               break;
-            case "error":
+            case "error": {
               finished = true;
-              update(key, () => ({ error: event.data, status: "error" }));
+              const streamError = { ...event.data, request_id: event.data.request_id ?? streamRequestId };
+              update(key, () => ({ error: streamError, status: "error" }));
               break;
+            }
           }
         }
-        if (!finished) update(key, () => ({ error: streamEndedError(), status: "error" }));
+        if (!finished) {
+          logger.warn(LOG_EVENT.CHAT_STREAM_INTERRUPTED, { requestId: streamRequestId, conversationId });
+          update(key, () => ({ error: streamEndedError(streamRequestId), status: "error" }));
+        }
       } catch (error) {
         if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) {
           update(key, () => ({ status: "stopped" }));
         } else {
-          update(key, () => ({ error: toStreamError(error), status: "error" }));
+          logFailure(LOG_EVENT.CHAT_STREAM_FAILED, error, { requestId: streamRequestId, conversationId });
+          const streamError = failedStreamError(error, streamOpened, streamRequestId);
+          update(key, () => ({ error: streamError, status: "error" }));
           redirectOnUnauthorized(error, config.data);
         }
       } finally {

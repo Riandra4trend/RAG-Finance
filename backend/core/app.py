@@ -11,7 +11,7 @@ from backend.auth.service import bootstrap_admin
 from backend.config.settings import Settings, get_settings
 from backend.core.container import Container, build_container
 from backend.core.exception_handlers import register_exception_handlers
-from backend.core.middleware import request_context_middleware
+from backend.core.middleware import REQUEST_ID_HEADER, RESPONSE_TIME_HEADER, request_context_middleware
 from backend.ingestion import repository
 from backend.logging.structured import configure_logging
 from backend.retrieval.vector_index import VectorIndexSpec, ensure_vector_index
@@ -68,7 +68,7 @@ def _warm_up_embeddings(container: Container) -> threading.Thread | None:
 
 def create_app(settings: Settings | None = None, *, container: Container | None = None) -> FastAPI:
     settings = settings or get_settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -86,15 +86,17 @@ def create_app(settings: Settings | None = None, *, container: Container | None 
         docs_url="/docs" if settings.app_env != "production" else None,
         redoc_url=None,
     )
+    # The last middleware added is the outermost: CORS wraps the request middleware, so the error
+    # envelope it returns for an unexpected exception still carries the CORS headers the browser needs.
+    app.middleware("http")(request_context_middleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Authorization", "X-Request-ID"],
-        expose_headers=["X-Request-ID", "X-Response-Time-Ms"],
+        allow_headers=["Content-Type", "Authorization", REQUEST_ID_HEADER],
+        expose_headers=[REQUEST_ID_HEADER, RESPONSE_TIME_HEADER],
     )
-    app.middleware("http")(request_context_middleware)
     register_exception_handlers(app)
     app.include_router(root_router)
     app.include_router(api_router, prefix=settings.api_prefix)

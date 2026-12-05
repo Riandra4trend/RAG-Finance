@@ -7,6 +7,8 @@ from sqlalchemy import select
 
 from backend.api.dependencies import get_container
 from backend.auth.dependencies import CurrentUser, require_admin
+from backend.core import error_codes as codes
+from backend.core import messages
 from backend.core.container import Container
 from backend.core.errors import AppError
 from backend.db.models import Document, Source
@@ -40,11 +42,11 @@ async def upload_document(
 ) -> UploadResponse:
     settings = container.settings
     if domain not in DOMAINS:
-        raise AppError(f"Unknown knowledge domain '{domain}'.", code="invalid_domain", status_code=422)
+        raise AppError(messages.UNKNOWN_DOMAIN.format(domain=domain), code=codes.INVALID_DOMAIN, status_code=422)
     if status not in st.ALL_STATUSES:
-        raise AppError("Invalid status.", code="invalid_status", status_code=422)
+        raise AppError(messages.INVALID_STATUS, code=codes.INVALID_STATUS, status_code=422)
     if official_url and not re.match(r"^https?://[^\s]+$", official_url):
-        raise AppError("The official URL must be an http(s) link.", code="invalid_url", status_code=422)
+        raise AppError(messages.INVALID_OFFICIAL_URL, code=codes.INVALID_URL, status_code=422)
 
     max_bytes = settings.max_upload_mb * 1024 * 1024
     data = await file.read(max_bytes + 1)
@@ -63,7 +65,7 @@ async def upload_document(
         if existing is not None and existing.crawl_status in {"completed", "processing", "pending"}:
             return UploadResponse(
                 document_id=existing.id, job_id=None, duplicate=True,
-                message="This file was already uploaded; the existing document is used.",
+                message=messages.UPLOAD_DUPLICATE,
             )
         identity = parse_identity(document_number, document_type) if document_number else None
         document = existing or Document(source_id=source.id, external_id=digest, domain=domain, title=title or filename)
@@ -89,4 +91,4 @@ async def upload_document(
 
     job = await container.ingestion.create_job("upload", params={"document_id": str(document_id)}, requested_by=user.id)
     container.ingestion.start_in_background(job.id)
-    return UploadResponse(document_id=document_id, job_id=job.id, duplicate=False, message="Upload accepted; processing started.")
+    return UploadResponse(document_id=document_id, job_id=job.id, duplicate=False, message=messages.UPLOAD_ACCEPTED)

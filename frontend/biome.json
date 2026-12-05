@@ -1,0 +1,69 @@
+{
+	"$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+	"vcs": {
+		"enabled": false,
+		"clientKind": "git",
+		"useIgnoreFile": false
+	},
+	"files": {
+		"ignoreUnknown": false,
+		"includes": [
+			"app/error.tsx",
+			"app/error.test.tsx",
+			"app/global-error.tsx",
+			"app/health/**",
+			"components/chat/assistant-message-error.test.tsx",
+			"components/shell/error-screen.tsx",
+			"components/ui/states.test.tsx",
+			"hooks/use-error-report.ts",
+			"instrumentation.ts",
+			"open-next.config.ts",
+			"lib/api/error-toast.ts",
+			"lib/api/error-toast.test.ts",
+			"lib/api/field-errors.ts",
+			"lib/api/field-errors.test.ts",
+			"lib/api/http.ts",
+			"lib/api/http.test.ts",
+			"lib/api/stream-chat.ts",
+			"lib/api/stream-chat.test.ts",
+			"lib/build/**",
+			"lib/log/**",
+			"lib/messages/**",
+			"lib/health.ts",
+			"lib/routes.ts",
+			"lib/version.ts",
+			"providers/chat-provider-errors.test.tsx",
+			"biome.json",
+			"wrangler.jsonc"
+		]
+	},
+	"formatter": {
+		"enabled": true,
+		"indentStyle": "tab"
+	},
+	"assist": {
+		"actions": {
+			"source": {
+				"organizeImports": "off"
+			}
+		}
+	},
+	"linter": {
+		"enabled": true,
+		"rules": {
+			"recommended": true,
+			"correctness": {
+				"useExhaustiveDependencies": "off"
+			},
+			"suspicious": {
+				"noArrayIndexKey": "off"
+			}
+		}
+	},
+	"javascript": {
+		"formatter": {
+			"quoteStyle": "double",
+			"semicolons": "always"
+		}
+	}
+}

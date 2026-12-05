@@ -201,7 +201,7 @@ def parse_detail(html: str, *, page_url: str, fallback: DocumentSnapshot) -> Enr
 
 DEFINITION = SourceDefinition(
     key="ojk_regulasi",
-    name="OJK — Regulasi",
+    name="OJK (Regulasi)",
     issuer="Otoritas Jasa Keuangan",
     domain="finance",
     source_type="official_regulator",

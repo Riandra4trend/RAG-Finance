@@ -153,7 +153,7 @@ describe("AssistantMessage answer modes", () => {
         answerMode: "general",
         isSufficient: false,
         citations: [],
-        content: "> **Jawaban umum — belum diverifikasi dengan dokumen resmi yang terindeks.**\n\nPPh 21 ...",
+        content: "> **Jawaban umum: belum diverifikasi dengan dokumen resmi yang terindeks.**\n\nPPh 21 ...",
         unverifiedReferences: ["UU 7 Tahun 2021", "PMK 168 Tahun 2023"],
         nearMisses: [citation(3)],
       }),

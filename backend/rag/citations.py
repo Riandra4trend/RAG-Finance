@@ -251,7 +251,7 @@ _HEAD_LINE = re.compile(
     r"[ \t]*(?:(?P=deco))?(?(fence)\s*`{3})[ \t]*(?:\r?\n)*",
     re.IGNORECASE | re.DOTALL,
 )
-_EMPTY = {"", "-", "–", "—", "tidak ada", "none", "nihil"}
+_EMPTY = {"", "-", "\u2013", "\u2014", "tidak ada", "none", "nihil"}
 
 
 @dataclass

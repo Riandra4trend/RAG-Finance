@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.core import messages as messages_text
 from backend.core.errors import NotFoundError
 from backend.db.models import Conversation, Message, utcnow
 
@@ -20,7 +21,7 @@ async def get_conversation(
 ) -> Conversation:
     conversation = await session.get(Conversation, conversation_id)
     if conversation is None or conversation.user_id != user_id:
-        raise NotFoundError("Conversation not found.")
+        raise NotFoundError(messages_text.CONVERSATION_NOT_FOUND)
     return conversation
 
 

@@ -127,7 +127,7 @@ def main() -> None:
     parser.add_argument("--min-ndoc", type=int, default=3, help="leave out lexemes found in fewer chunks (rare)")
     parser.add_argument("--stem-fixture", help="write the stem parity fixture to this file instead")
     args = parser.parse_args()
-    configure_logging(get_settings().log_level)
+    configure_logging(get_settings())
     asyncio.run(run(args))
 
 

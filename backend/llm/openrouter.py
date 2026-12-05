@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 
 from backend.config.settings import Settings, get_settings
+from backend.core import messages as messages_text
 from backend.db.session import Database
 from backend.llm import anthropic_chat
 from backend.llm.connections import (
@@ -28,7 +29,14 @@ from backend.llm.connections import (
     build_catalog,
     record_status,
 )
-from backend.llm.exceptions import AttemptFailed, LlmAuthenticationError, LlmError, LlmProviderError, UnknownModelError
+from backend.llm.exceptions import (
+    AttemptFailed,
+    LlmAuthenticationError,
+    LlmError,
+    LlmNotConfiguredError,
+    LlmProviderError,
+    UnknownModelError,
+)
 from backend.llm.providers import PROVIDERS, split_model_id
 from backend.models.llm import ChatMessage, LlmResponse, LlmStreamChunk, LlmUsage
 
@@ -43,6 +51,9 @@ RETRY_ATTEMPTS = 4
 FALLBACK_AFTER_ATTEMPTS = 2
 # Keys added in Settings are re-read at most this often (and at once after a change there).
 CATALOG_TTL_SECONDS = 30.0
+# What a provider said (response body, transport error) is logged up to this length.
+DETAIL_LOG_CHARS = 500
+STEP_RETRY, STEP_FALLBACK, STEP_STOP = "retry", "fallback", "stop"
 
 
 class OpenRouterClient:
@@ -96,16 +107,14 @@ class OpenRouterClient:
             return catalog.default_model
         resolved = catalog.resolve(requested)
         if resolved is None:
-            raise UnknownModelError(f"Model '{requested}' is not enabled.")
+            raise UnknownModelError(messages_text.MODEL_NOT_ENABLED.format(model=requested))
         return resolved
 
     async def _chain(self, model: str | None) -> list[tuple[Endpoint, str]]:
         catalog = await self.catalog()
         requested = model or catalog.default_model
         if not catalog.endpoints or not requested:
-            raise LlmAuthenticationError(
-                "No LLM API key is configured. Add one in Settings."
-            )
+            raise LlmNotConfiguredError(messages_text.LLM_NO_KEY)
         resolved = catalog.resolve(requested)
         if resolved is not None:
             return catalog.chain(resolved)
@@ -123,7 +132,7 @@ class OpenRouterClient:
                 (endpoint, split_model_id(fallback)[1]) for endpoint in catalog.endpoints.get(fallback, [])
             )
         if not attempts:
-            raise UnknownModelError(f"Model '{requested}' is not enabled.")
+            raise UnknownModelError(messages_text.MODEL_NOT_ENABLED.format(model=requested))
         return attempts
 
     # -- chat ---------------------------------------------------------------------------------
@@ -138,13 +147,13 @@ class OpenRouterClient:
         response_format: dict[str, Any] | None = None,
     ) -> LlmResponse:
         if not messages:
-            raise ValueError("At least one chat message is required.")
+            raise ValueError(messages_text.LLM_MESSAGES_REQUIRED)
         chain = await self._chain(model)
         for index, (endpoint, name) in enumerate(chain):
             has_next = index < len(chain) - 1
             for attempt in range(1, RETRY_ATTEMPTS + 1):
-                logger.info(
-                    "openrouter_request_started",
+                logger.debug(
+                    "llm_request_started",
                     extra={"model": name, "provider": endpoint.provider, "stream": False, "message_count": len(messages)},
                 )
                 try:
@@ -160,15 +169,16 @@ class OpenRouterClient:
                 except AttemptFailed as failure:
                     await self._note_failure(endpoint, failure)
                     step = self._next_step(failure.status, attempt, has_next_model=has_next)
-                    if step == "retry":
+                    self._log_attempt_failure(endpoint, name, failure, step, attempt)
+                    if step == STEP_RETRY:
                         await self._wait_before_retry(attempt, failure.status)
                         continue
-                    if step == "fallback":
+                    if step == STEP_FALLBACK:
                         self._log_fallback(endpoint, name, chain[index + 1], failure.status)
                         break
                     raise failure.error from None
                 logger.info(
-                    "openrouter_request_completed",
+                    "llm_request_completed",
                     extra={
                         "model": response.model,
                         "provider": endpoint.provider,
@@ -177,7 +187,7 @@ class OpenRouterClient:
                     },
                 )
                 return response
-        raise LlmProviderError("No LLM endpoint answered.")  # pragma: no cover - the last step raises
+        raise LlmProviderError(messages_text.LLM_NO_ENDPOINT)  # pragma: no cover - the last step raises
 
     async def stream_chat(
         self,
@@ -188,7 +198,7 @@ class OpenRouterClient:
         model: str | None = None,
     ) -> AsyncIterator[LlmStreamChunk]:
         if not messages:
-            raise ValueError("At least one chat message is required.")
+            raise ValueError(messages_text.LLM_MESSAGES_REQUIRED)
         chain = await self._chain(model)
         # Retried (or moved on) only before the first chunk: an error status, a dropped
         # connection, a model that sends nothing within LLM_FIRST_TOKEN_TIMEOUT_SECONDS, or a
@@ -196,8 +206,8 @@ class OpenRouterClient:
         for index, (endpoint, name) in enumerate(chain):
             has_next = index < len(chain) - 1
             for attempt in range(1, RETRY_ATTEMPTS + 1):
-                logger.info(
-                    "openrouter_stream_started",
+                logger.debug(
+                    "llm_stream_started",
                     extra={"model": name, "provider": endpoint.provider, "stream": True, "message_count": len(messages)},
                 )
                 try:
@@ -215,10 +225,11 @@ class OpenRouterClient:
                 except AttemptFailed as failure:
                     await self._note_failure(endpoint, failure)
                     step = self._next_step(failure.status, attempt, has_next_model=has_next)
-                    if step == "retry":
+                    self._log_attempt_failure(endpoint, name, failure, step, attempt)
+                    if step == STEP_RETRY:
                         await self._wait_before_retry(attempt, failure.status)
                         continue
-                    if step == "fallback":
+                    if step == STEP_FALLBACK:
                         self._log_fallback(endpoint, name, chain[index + 1], failure.status)
                         break
                     raise failure.error from None
@@ -246,13 +257,17 @@ class OpenRouterClient:
             try:
                 response = await client.post(f"{endpoint.base_url}/chat/completions", json=payload)
             except httpx.HTTPError as exc:  # no answer (timeout, dropped connection)
-                raise AttemptFailed(None, LlmProviderError(f"Could not reach {self._name(endpoint)}: {exc}")) from exc
+                error = LlmProviderError(
+                    messages_text.LLM_UNREACHABLE.format(provider=self._name(endpoint), error_type=type(exc).__name__),
+                    detail=str(exc),
+                )
+                raise AttemptFailed(None, error) from exc
         if response.status_code >= 400:
             raise AttemptFailed(self._status(response), self._provider_error(endpoint, response))
         data = response.json()
         choice = self._first_choice(data)
         if choice is None:
-            raise LlmProviderError(f"{self._name(endpoint)} response did not include choices.")
+            raise LlmProviderError(messages_text.LLM_NO_CHOICES.format(provider=self._name(endpoint)))
         message = choice.get("message") or {}
         return LlmResponse(
             content=message.get("content") or "",
@@ -317,19 +332,26 @@ class OpenRouterClient:
                             saw_done = True
                             break
             except (httpx.HTTPError, asyncio.TimeoutError) as exc:
+                provider, detail = self._name(endpoint), str(exc) or None
                 if yielded:
-                    raise LlmProviderError(f"{self._name(endpoint)} stream interrupted: {exc}") from exc
-                reason = f"{type(exc).__name__}: {exc}" if str(exc) else "no output in time"
-                raise AttemptFailed(None, LlmProviderError(f"{self._name(endpoint)} did not answer ({reason}).")) from exc
+                    raise LlmProviderError(
+                        messages_text.LLM_STREAM_INTERRUPTED.format(provider=provider, error_type=type(exc).__name__),
+                        detail=detail,
+                    ) from exc
+                reason = type(exc).__name__ if detail else messages_text.LLM_NO_OUTPUT_IN_TIME
+                error = LlmProviderError(
+                    messages_text.LLM_NO_ANSWER.format(provider=provider, reason=reason), detail=detail
+                )
+                raise AttemptFailed(None, error) from exc
         if finish_reason is None and not saw_done:
             # An overloaded model sometimes closes the stream mid-answer: never pass that
             # off as a complete answer.
-            error = LlmProviderError(f"{self._name(endpoint)} stream ended before the answer was complete.")
+            error = LlmProviderError(messages_text.LLM_STREAM_INCOMPLETE.format(provider=self._name(endpoint)))
             if not yielded:
                 raise AttemptFailed(None, error)
             raise error
         logger.info(
-            "openrouter_stream_completed",
+            "llm_stream_completed",
             extra={"model": model, "provider": endpoint.provider, "finish_reason": finish_reason, "usage": raw_usage},
         )
 
@@ -395,11 +417,13 @@ class OpenRouterClient:
         try:
             payload = json.loads(data)
         except json.JSONDecodeError as exc:
-            raise LlmProviderError(f"Invalid streaming JSON from {self._name(endpoint)}: {data[:200]}") from exc
+            raise LlmProviderError(
+                messages_text.LLM_INVALID_STREAM_JSON.format(provider=self._name(endpoint)), detail=data[:200]
+            ) from exc
         if isinstance(payload, dict) and payload.get("error"):
             error = payload["error"]
             message = error.get("message") if isinstance(error, dict) else str(error)
-            raise LlmProviderError(f"{self._name(endpoint)} stream error: {message}")
+            raise LlmProviderError(messages_text.LLM_STREAM_ERROR.format(provider=self._name(endpoint)), detail=message)
 
         usage = self._parse_usage(payload.get("usage"))
         choice = self._first_choice(payload)
@@ -449,13 +473,15 @@ class OpenRouterClient:
         return PROVIDERS[endpoint.provider].label
 
     def _provider_error(self, endpoint: Endpoint, response: httpx.Response) -> LlmError:
+        # The provider's body stays in ``detail`` (logs, admin trace): it never reaches a chat user.
         text = response.text[:1000]
+        provider, status = self._name(endpoint), response.status_code
         if self._status(response) in AUTH_STATUS:
             return LlmAuthenticationError(
-                f"{self._name(endpoint)} returned HTTP {response.status_code}. "
-                f"Check the {endpoint.label} API key in Settings and model access."
+                messages_text.LLM_KEY_REJECTED.format(provider=provider, status=status, connection=endpoint.label),
+                detail=text,
             )
-        return LlmProviderError(f"{self._name(endpoint)} returned HTTP {response.status_code}: {text}")
+        return LlmProviderError(messages_text.LLM_HTTP_ERROR.format(provider=provider, status=status), detail=text)
 
     @staticmethod
     def _next_step(status_code: int | None, attempt: int, *, has_next_model: bool) -> str:
@@ -465,16 +491,16 @@ class OpenRouterClient:
         error it moves on at once, and the last attempt gets one more try.
         """
         if status_code in AUTH_STATUS:
-            return "fallback" if has_next_model else "stop"
+            return STEP_FALLBACK if has_next_model else STEP_STOP
         if status_code is None:
             if has_next_model:
-                return "fallback"
-            return "retry" if attempt < FALLBACK_AFTER_ATTEMPTS else "stop"
+                return STEP_FALLBACK
+            return STEP_RETRY if attempt < FALLBACK_AFTER_ATTEMPTS else STEP_STOP
         if status_code not in RETRYABLE_STATUS:
-            return "stop"
+            return STEP_STOP
         if has_next_model and (status_code == 429 or attempt >= FALLBACK_AFTER_ATTEMPTS):
-            return "fallback"
-        return "retry" if attempt < RETRY_ATTEMPTS else "stop"
+            return STEP_FALLBACK
+        return STEP_RETRY if attempt < RETRY_ATTEMPTS else STEP_STOP
 
     async def _note_failure(self, endpoint: Endpoint, failure: AttemptFailed) -> None:
         """Show a rejected or exhausted key on the Settings page."""
@@ -485,6 +511,23 @@ class OpenRouterClient:
             await record_status(self._database, endpoint.connection_id, status, str(failure.error)[:500])
         except Exception:
             logger.warning("llm_status_not_recorded", exc_info=True)
+
+    @staticmethod
+    def _log_attempt_failure(endpoint: Endpoint, model: str, failure: AttemptFailed, step: str, attempt: int) -> None:
+        detail = getattr(failure.error, "detail", None)
+        logger.warning(
+            "llm_attempt_failed",
+            extra={
+                "provider": endpoint.provider,
+                "model": model,
+                "connection": endpoint.label,
+                "status_code": failure.status,
+                "attempt": attempt,
+                "next_step": step,
+                "error": str(failure.error),
+                "detail": detail[:DETAIL_LOG_CHARS] if detail else None,
+            },
+        )
 
     def _log_fallback(
         self, endpoint: Endpoint, model: str, fallback: tuple[Endpoint, str], status_code: int | None
@@ -504,7 +547,7 @@ class OpenRouterClient:
 
     async def _wait_before_retry(self, attempt: int, status_code: int | None) -> None:
         delay = 2 ** (attempt - 1) + random.uniform(0, 0.5)
-        logger.warning(
+        logger.debug(
             "llm_request_retry",
             extra={"status_code": status_code, "attempt": attempt, "delay_seconds": delay},
         )

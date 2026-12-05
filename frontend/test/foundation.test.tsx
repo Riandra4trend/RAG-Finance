@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { Checkbox } from "@/components/ui/checkbox";
 import { MetaList } from "@/components/ui/meta-list";
 import { Progress } from "@/components/ui/progress";
-import { elapsedMs, formatDuration, formatScore } from "@/lib/format";
+import { elapsedMs, formatDuration, formatScore, NOT_SET } from "@/lib/format";
 import { navigation, setMockLocation } from "@/test/navigation";
 import { renderWithProviders } from "@/test/render";
 
@@ -93,14 +93,14 @@ describe("format helpers", () => {
   it("formats scores", () => {
     expect(formatScore(0.123456)).toBe("0.123");
     expect(formatScore(0.5, 2)).toBe("0.50");
-    expect(formatScore(null)).toBe("—");
+    expect(formatScore(null)).toBe(NOT_SET);
   });
 
   it("formats durations", () => {
     expect(formatDuration(12_400)).toBe("12 s");
     expect(formatDuration(185_000)).toBe("3 min 05 s");
     expect(formatDuration(3_720_000)).toBe("1 h 02 min");
-    expect(formatDuration(undefined)).toBe("—");
+    expect(formatDuration(undefined)).toBe(NOT_SET);
   });
 
   it("measures elapsed time against the given clock", () => {

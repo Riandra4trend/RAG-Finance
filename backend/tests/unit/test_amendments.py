@@ -286,9 +286,9 @@ def test_evidence_and_prompt_link_older_and_current_wording() -> None:
     block = prompts.format_evidence(evidence)
     refs = "".join(f"[{number}]" for number in new_numbers)
     # the latest amendment the sources hold, never asserted to be the wording in force
-    assert ("Catatan: teks lama — Pasal 17 ini telah diubah oleh UU 7 Tahun 2021; rumusan perubahan terakhir yang "
+    assert ("Catatan: teks lama. Pasal 17 ini telah diubah oleh UU 7 Tahun 2021; rumusan perubahan terakhir yang "
             f"ditemukan dalam sumber ada di {refs}.") in block
-    assert ("Catatan: teks perubahan — rumusan Pasal 17 UU 36 Tahun 2008 sebagaimana diubah oleh UU 7 Tahun 2021 "
+    assert ("Catatan: teks perubahan. Rumusan Pasal 17 UU 36 Tahun 2008 sebagaimana diubah oleh UU 7 Tahun 2021 "
             f"(perubahan terakhir yang ditemukan dalam sumber); menggantikan teks lama di [{old_number}].") in block
     assert "rumusan yang berlaku" not in block
     assert "Catatan: merujuk Pasal 17 UU 36 Tahun 2008" in block
@@ -537,7 +537,7 @@ def test_notes_name_the_law_an_embedded_restatement_belongs_to() -> None:
     evidence = ctx.number_evidence([*plan.chunks, omnibus])
     amend.annotate_evidence(evidence, [plan])
     block = prompts.format_evidence(evidence)
-    assert "rumusan Pasal 17 UU 7 Tahun 1983 sebagaimana diubah oleh UU 7 Tahun 2021" in block
+    assert "Rumusan Pasal 17 UU 7 Tahun 1983 sebagaimana diubah oleh UU 7 Tahun 2021" in block
     assert "UU 11 Tahun 2020 sebagaimana" not in block
 
 

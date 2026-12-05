@@ -163,7 +163,7 @@ def parse_listing(html: str) -> list[DiscoveredDocument]:
 
 DEFINITION = SourceDefinition(
     key="bi_jdih",
-    name="Bank Indonesia — JDIH",
+    name="Bank Indonesia (JDIH)",
     issuer="Bank Indonesia",
     domain="finance",
     source_type="official_regulator",

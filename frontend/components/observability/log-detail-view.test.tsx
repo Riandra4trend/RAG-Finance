@@ -43,7 +43,7 @@ function logEntry(overrides: Partial<LogDetail> = {}): LogDetail {
     input_tokens: 900,
     output_tokens: 400,
     cited_chunk_ids: [],
-    answer: "> **Jawaban umum — belum diverifikasi dengan dokumen resmi yang terindeks.**\n\n<b>Tarif</b> mengikuti Pasal 17.",
+    answer: "> **Jawaban umum: belum diverifikasi dengan dokumen resmi yang terindeks.**\n\n<b>Tarif</b> mengikuti Pasal 17.",
     error: null,
     ...overrides,
   };
@@ -68,7 +68,7 @@ describe("LogDetailView", () => {
     expect(screen.getByText("Rewritten")).toBeInTheDocument();
     expect(await screen.findByRole("link", { name: "Open conversation" })).toHaveAttribute("href", "/c/conv-1");
     // Answer HTML is never rendered as markup.
-    expect(document.querySelector(".prose-answer")).toHaveTextContent("Jawaban umum — belum diverifikasi");
+    expect(document.querySelector(".prose-answer")).toHaveTextContent("Jawaban umum: belum diverifikasi");
     expect(document.querySelector(".prose-answer b")).toBeNull();
   });
 

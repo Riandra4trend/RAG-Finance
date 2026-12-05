@@ -9,7 +9,7 @@ from backend.models.llm import ChatMessage
 
 async def main() -> None:
     settings = get_settings()
-    configure_logging(settings.log_level)
+    configure_logging(settings)
 
     client = OpenRouterClient(settings, database=get_database())  # the keys added in Settings
     messages = [

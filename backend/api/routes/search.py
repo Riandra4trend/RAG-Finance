@@ -4,6 +4,8 @@ from fastapi import APIRouter, Depends, Query
 
 from backend.api.dependencies import get_container
 from backend.auth.dependencies import CurrentUser, get_current_user
+from backend.core import error_codes as codes
+from backend.core import messages
 from backend.core.container import Container
 from backend.core.errors import AppError
 from backend.domains import DOMAINS
@@ -32,7 +34,7 @@ async def search(
 
     Without ``domain`` the query's words choose it, as in the chat (the response names it)."""
     if domain is not None and domain not in DOMAINS:
-        raise AppError(f"Unknown knowledge domain '{domain}'.", code="invalid_domain", status_code=422)
+        raise AppError(messages.UNKNOWN_DOMAIN.format(domain=domain), code=codes.INVALID_DOMAIN, status_code=422)
     started = time.perf_counter()
     result = await container.retrieval.retrieve_question(
         q,

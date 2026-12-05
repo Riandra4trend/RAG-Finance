@@ -10,6 +10,8 @@ import re
 import zipfile
 from dataclasses import dataclass
 
+from backend.core import error_codes as codes
+from backend.core import messages
 from backend.core.errors import ProcessingError
 
 SUPPORTED_KINDS = {"pdf", "docx", "html", "txt"}
@@ -89,25 +91,27 @@ def validate_document(
     kind_hint: str | None = None,
 ) -> DetectedFile:
     if not data:
-        raise ProcessingError("The file is empty.", stage=stage, code="empty_file")
+        raise ProcessingError(messages.FILE_EMPTY, stage=stage, code=codes.EMPTY_FILE)
     if len(data) > max_bytes:
         raise ProcessingError(
-            f"The file is {len(data) / 1_048_576:.1f} MB, above the {max_bytes / 1_048_576:.0f} MB limit.",
+            messages.FILE_TOO_LARGE.format(size_mb=len(data) / 1_048_576, limit_mb=max_bytes / 1_048_576),
             stage=stage,
-            code="file_too_large",
-            suggested_action="Increase MAX_UPLOAD_MB / MAX_DOWNLOAD_MB or split the document.",
+            code=codes.FILE_TOO_LARGE,
+            suggested_action=messages.FILE_TOO_LARGE_ACTION,
         )
     if data.startswith(_DANGEROUS_PREFIXES):
-        raise ProcessingError("Executable content is not accepted.", stage=stage, code="unsafe_file")
+        raise ProcessingError(messages.EXECUTABLE_REJECTED, stage=stage, code=codes.UNSAFE_FILE)
 
     if filename and allowed_extensions is not None:
         extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
         if extension not in allowed_extensions:
             raise ProcessingError(
-                f"Files with extension '.{extension}' are not accepted.",
+                messages.EXTENSION_REJECTED.format(extension=extension),
                 stage=stage,
-                code="unsupported_extension",
-                suggested_action=f"Upload one of: {', '.join(sorted(allowed_extensions))}.",
+                code=codes.UNSUPPORTED_EXTENSION,
+                suggested_action=messages.EXTENSION_REJECTED_ACTION.format(
+                    extensions=", ".join(sorted(allowed_extensions))
+                ),
             )
         declared_kind = _EXTENSION_KIND.get(extension)
     else:
@@ -117,16 +121,12 @@ def validate_document(
     if kind == "txt" and kind_hint == "html" and data.lstrip()[:1] == b"<":
         kind = "html"
     if kind is None:
-        raise ProcessingError(
-            "The file content is not a supported document (PDF, DOCX, HTML or text).",
-            stage=stage,
-            code="unsupported_content",
-        )
+        raise ProcessingError(messages.UNSUPPORTED_CONTENT, stage=stage, code=codes.UNSUPPORTED_CONTENT)
     if declared_kind and declared_kind != kind and not (declared_kind == "txt" and kind == "html"):
         raise ProcessingError(
-            f"The file extension says {declared_kind.upper()} but the content is {kind.upper()}.",
+            messages.CONTENT_MISMATCH.format(declared=declared_kind.upper(), detected=kind.upper()),
             stage=stage,
-            code="content_mismatch",
+            code=codes.CONTENT_MISMATCH,
         )
     if kind == "docx":
         _check_zip_bomb(data, stage)
@@ -137,7 +137,7 @@ def _check_zip_bomb(data: bytes, stage: str) -> None:
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         infos = archive.infolist()
         if len(infos) > _MAX_ZIP_ENTRIES:
-            raise ProcessingError("The DOCX archive has too many entries.", stage=stage, code="unsafe_file")
+            raise ProcessingError(messages.DOCX_TOO_MANY_ENTRIES, stage=stage, code=codes.UNSAFE_FILE)
         total = sum(info.file_size for info in infos)
         if total > _MAX_ZIP_UNCOMPRESSED:
-            raise ProcessingError("The DOCX archive expands to an unsafe size.", stage=stage, code="unsafe_file")
+            raise ProcessingError(messages.DOCX_UNSAFE_SIZE, stage=stage, code=codes.UNSAFE_FILE)

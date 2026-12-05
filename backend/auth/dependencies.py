@@ -8,6 +8,8 @@ from fastapi import Depends, Request
 from backend.auth.service import signing_secret
 from backend.auth.tokens import verify_token
 from backend.config.settings import Settings, get_settings
+from backend.core import error_codes as codes
+from backend.core import messages
 from backend.core.errors import AuthenticationError, PermissionDeniedError
 from backend.db.models import User
 from backend.db.session import get_database
@@ -36,18 +38,18 @@ async def get_current_user(request: Request, settings: Settings = Depends(get_se
         header = request.headers.get("authorization", "")
         token = header[7:] if header.lower().startswith("bearer ") else None
     if not token:
-        raise AuthenticationError("Please sign in to continue.")
+        raise AuthenticationError(messages.SIGN_IN_REQUIRED)
     payload = verify_token(token, secret=signing_secret(settings))
     if payload is None:
-        raise AuthenticationError("Your session has expired. Please sign in again.", code="session_expired")
+        raise AuthenticationError(messages.SESSION_EXPIRED, code=codes.SESSION_EXPIRED)
     async with get_database().session() as session:
         user = await session.get(User, uuid.UUID(payload.user_id))
     if user is None or not user.is_active:
-        raise AuthenticationError("This account is no longer active.")
+        raise AuthenticationError(messages.ACCOUNT_INACTIVE)
     return CurrentUser(id=user.id, email=user.email, role=user.role, name=user.name)
 
 
 async def require_admin(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
     if not user.is_admin:
-        raise PermissionDeniedError("Administrator access is required for this action.")
+        raise PermissionDeniedError(messages.ADMIN_REQUIRED)
     return user

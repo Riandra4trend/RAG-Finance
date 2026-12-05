@@ -6,7 +6,7 @@ from backend.mcp import MrscraperMcpClient
 
 
 async def main() -> None:
-    configure_logging(get_settings().log_level)
+    configure_logging(get_settings())
     client = MrscraperMcpClient()
 
     tools = await client.list_tools()

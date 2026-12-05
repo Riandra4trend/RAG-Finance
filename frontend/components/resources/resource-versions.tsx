@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { ExternalLink } from "@/components/ui/external-link";
 import { ProcessingBadge } from "@/components/ui/status-badge";
 import { resourceFileUrl } from "@/lib/api/endpoints";
-import { formatBytes, formatDateTime, formatNumber } from "@/lib/format";
+import { formatBytes, formatDateTime, formatNumber, NOT_SET } from "@/lib/format";
 import { safeExternalUrl } from "@/lib/url";
 import { cn } from "@/lib/utils";
 import type { ResourceVersion, VersionFile } from "@/types/api";
@@ -27,7 +27,7 @@ const COLUMNS = [
 const NUMERIC = new Set(["Pages", "OCR pages", "Characters", "Chunks"]);
 
 function Hash({ value }: { value: string | null }) {
-  if (!value) return <>—</>;
+  if (!value) return <>{NOT_SET}</>;
   return (
     <code className="text-xs" title={value}>
       {value.slice(0, 12)}
@@ -103,12 +103,12 @@ export function ResourceVersions({ documentId, versions }: { documentId: string;
                   <td className="px-3 py-2.5">
                     <ProcessingBadge status={version.processing_status} />
                   </td>
-                  <td className="px-3 py-2.5 text-xs">{version.extraction_method ?? "—"}</td>
+                  <td className="px-3 py-2.5 text-xs">{version.extraction_method ?? NOT_SET}</td>
                   <td className="px-3 py-2.5 text-right text-xs tabular-nums">{formatNumber(version.page_count)}</td>
                   <td className="px-3 py-2.5 text-right text-xs tabular-nums">{formatNumber(version.ocr_page_count)}</td>
                   <td className="px-3 py-2.5 text-right text-xs tabular-nums">{formatNumber(version.text_char_count)}</td>
                   <td className="px-3 py-2.5 text-right text-xs tabular-nums">{formatNumber(version.chunk_count)}</td>
-                  <td className="px-3 py-2.5 text-xs">{version.embedding_model ?? "—"}</td>
+                  <td className="px-3 py-2.5 text-xs">{version.embedding_model ?? NOT_SET}</td>
                   <td className="px-3 py-2.5">
                     <Hash value={version.file_hash} />
                   </td>

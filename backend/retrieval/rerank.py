@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 def _snippet(candidate: Candidate, limit: int = 700) -> str:
     text = " ".join(candidate.text.split())
-    head = f"{candidate.document_number or candidate.title} — {candidate.location}".strip(" —")
+    head = f"{candidate.document_number or candidate.title}, {candidate.location}".strip(" ,")
     return f"{head}: {text[:limit]}"
 
 

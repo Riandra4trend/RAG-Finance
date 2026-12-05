@@ -5,6 +5,8 @@ from sqlalchemy import delete
 
 from backend.api.dependencies import get_container
 from backend.auth.dependencies import CurrentUser, get_current_user
+from backend.core import error_codes as codes
+from backend.core import messages as messages_text
 from backend.core.container import Container
 from backend.core.errors import AppError, NotFoundError
 from backend.db.models import Conversation, Message, utcnow
@@ -49,7 +51,9 @@ async def create_conversation(
     container: Container = Depends(get_container),
 ) -> ConversationSummaryOut:
     if body.domain not in DOMAINS:
-        raise AppError(f"Unknown knowledge domain '{body.domain}'.", code="invalid_domain", status_code=422)
+        raise AppError(
+            messages_text.UNKNOWN_DOMAIN.format(domain=body.domain), code=codes.INVALID_DOMAIN, status_code=422
+        )
     async with container.database.session() as session:
         conversation = await store.create_conversation(
             session, user_id=user.id, domain=body.domain, title=body.title
@@ -90,7 +94,9 @@ async def update_conversation(
             conversation.title = body.title.strip()
         if body.domain is not None:
             if body.domain not in DOMAINS:
-                raise AppError(f"Unknown knowledge domain '{body.domain}'.", code="invalid_domain", status_code=422)
+                raise AppError(
+                    messages_text.UNKNOWN_DOMAIN.format(domain=body.domain), code=codes.INVALID_DOMAIN, status_code=422
+                )
             conversation.domain = body.domain
         conversation.updated_at = utcnow()
         count = len(await store.messages_for(session, conversation_id))
@@ -121,7 +127,7 @@ async def message_feedback(
     async with container.database.session() as session:
         message = await session.get(Message, message_id)
         if message is None or message.role != "assistant":
-            raise NotFoundError("Message not found.")
+            raise NotFoundError(messages_text.MESSAGE_NOT_FOUND)
         await store.get_conversation(session, message.conversation_id, user_id=user.id)
         message.feedback_rating = body.rating
         message.feedback_comment = body.comment

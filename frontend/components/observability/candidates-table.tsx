@@ -2,7 +2,7 @@ import Link from "next/link";
 
 import { Badge } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { formatNumber, formatScore } from "@/lib/format";
+import { formatNumber, formatScore, NOT_SET } from "@/lib/format";
 import { humanize } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import type { TraceCandidate, TraceCandidateBrief } from "@/types/api";
@@ -39,7 +39,7 @@ export function featureColumns(rows: CandidateRow[]): string[] {
 }
 
 function rank(value: number | null | undefined): string {
-  return value == null ? "—" : String(value);
+  return value == null ? NOT_SET : String(value);
 }
 
 const TH = "whitespace-nowrap px-3 py-2 font-medium";
@@ -136,7 +136,7 @@ export function CandidatesTable({ candidates, variant, selectedChunkIds, citedCh
                         </div>
                       ) : null}
                     </td>
-                    <td className="min-w-[8rem] px-3 py-2 text-xs">{row.location || "—"}</td>
+                    <td className="min-w-[8rem] px-3 py-2 text-xs">{row.location || NOT_SET}</td>
                     <td className="whitespace-nowrap px-3 py-2 text-xs">{row.source}</td>
                     <td className="px-3 py-2">
                       <StatusBadge status={row.status} />
@@ -147,7 +147,7 @@ export function CandidatesTable({ candidates, variant, selectedChunkIds, citedCh
                       <>
                         <td className={TD_NUM}>{rank(detail?.vector_rank)}</td>
                         <td className={TD_NUM}>{rank(detail?.keyword_rank)}</td>
-                        <td className="px-3 py-2 text-xs">{detail ? (detail.identifier_match ? "Yes" : "No") : "—"}</td>
+                        <td className="px-3 py-2 text-xs">{detail ? (detail.identifier_match ? "Yes" : "No") : NOT_SET}</td>
                         {features.map((key) => (
                           <td key={key} className={TD_NUM}>
                             {formatScore(detail?.features?.[key])}
@@ -162,7 +162,7 @@ export function CandidatesTable({ candidates, variant, selectedChunkIds, citedCh
                               {detail.preview}
                             </p>
                           ) : (
-                            "—"
+                            NOT_SET
                           )}
                         </td>
                       </>

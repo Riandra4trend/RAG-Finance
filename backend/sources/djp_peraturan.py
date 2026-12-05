@@ -194,7 +194,7 @@ def parse_detail(html: str, *, page_url: str) -> EnrichedDocument:
 
 DEFINITION = SourceDefinition(
     key="djp_peraturan",
-    name="Direktorat Jenderal Pajak — Peraturan",
+    name="Direktorat Jenderal Pajak (Peraturan)",
     issuer="Direktorat Jenderal Pajak",
     domain="tax",
     source_type="official_regulator",

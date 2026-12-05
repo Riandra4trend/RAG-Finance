@@ -1,0 +1,16 @@
+pre-commit:
+  jobs:
+    - name: no em dashes
+      run: if git diff --cached -U0 --no-color | grep "^+.*$(printf '\342\200\224')"; then echo "Rewrite the em dashes above with ordinary punctuation, see AGENTS.md"; exit 1; fi
+
+pre-push:
+  parallel: true
+  jobs:
+    - name: ruff
+      run: python -m ruff check .
+
+    - name: backend unit tests
+      run: python -m pytest backend/tests/unit -q
+
+    - name: frontend typecheck, lint and tests
+      run: npm --prefix frontend run typecheck && npm --prefix frontend run lint && npm --prefix frontend run lint:biome && npm --prefix frontend test

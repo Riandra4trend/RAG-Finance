@@ -6,12 +6,15 @@ from dataclasses import dataclass, field
 import anthropic
 import httpx
 
+from backend.core import messages
 from backend.llm import anthropic_chat
 from backend.llm.providers import provider_spec, recommended_first
 
 logger = logging.getLogger(__name__)
 
 DISCOVERY_TIMEOUT_SECONDS = 20.0
+# What the provider answered is logged up to this length, never returned to the browser.
+DETAIL_LOG_CHARS = 500
 
 
 @dataclass
@@ -25,14 +28,13 @@ class DiscoveryResult:
 
 def _failure(status: int | None, detail: str) -> DiscoveryResult:
     if status in {401, 403}:
-        return DiscoveryResult(False, "invalid_key", "The provider rejected this API key.")
+        return DiscoveryResult(False, "invalid_key", messages.DISCOVERY_KEY_REJECTED)
     if status == 429:
-        return DiscoveryResult(False, "quota", "The provider reports that this key is out of quota or rate limited.")
+        return DiscoveryResult(False, "quota", messages.DISCOVERY_QUOTA)
     if status == 404:
-        return DiscoveryResult(
-            False, "unverified", "This API does not list its models: type the model ids you want to use."
-        )
-    return DiscoveryResult(False, "error", detail)
+        return DiscoveryResult(False, "unverified", messages.DISCOVERY_UNVERIFIED)
+    logger.warning("llm_discovery_failed", extra={"status_code": status, "detail": detail[:DETAIL_LOG_CHARS]})
+    return DiscoveryResult(False, "error", messages.DISCOVERY_HTTP_ERROR.format(status=status))
 
 
 async def discover_models(
@@ -41,9 +43,9 @@ async def discover_models(
     spec = provider_spec(provider)
     base = (base_url or spec.default_base_url or "").rstrip("/")
     if not api_key:
-        return DiscoveryResult(False, "invalid_key", "Enter an API key.")
+        return DiscoveryResult(False, "invalid_key", messages.API_KEY_REQUIRED)
     if not base:
-        return DiscoveryResult(False, "error", "Enter the base URL of this OpenAI-compatible API.")
+        return DiscoveryResult(False, "error", messages.BASE_URL_REQUIRED)
     try:
         if spec.protocol == "anthropic":
             client = anthropic_chat.client_for(
@@ -56,7 +58,7 @@ async def discover_models(
             if response.status_code == 400 and "API_KEY_INVALID" in response.text:
                 return _failure(401, "")
             if response.status_code >= 400:
-                return _failure(response.status_code, f"HTTP {response.status_code}: {response.text[:200]}")
+                return _failure(response.status_code, response.text)
             payload = response.json()
             items = (payload.get("data") or payload.get("models") or []) if isinstance(payload, dict) else []
             names = [
@@ -65,10 +67,15 @@ async def discover_models(
                 if isinstance(item, dict)
             ]
     except anthropic.APIStatusError as exc:
-        return _failure(exc.status_code, str(exc)[:200])
+        return _failure(exc.status_code, str(exc))
     except (anthropic.APIError, httpx.HTTPError, ValueError) as exc:
-        logger.info("llm_discovery_failed", extra={"provider": provider, "error": type(exc).__name__})
-        return DiscoveryResult(False, "error", f"Could not reach {spec.label}: {type(exc).__name__}")
+        logger.warning(
+            "llm_discovery_failed",
+            extra={"provider": provider, "error": type(exc).__name__, "detail": str(exc)[:DETAIL_LOG_CHARS]},
+        )
+        return DiscoveryResult(
+            False, "error", messages.LLM_UNREACHABLE.format(provider=spec.label, error_type=type(exc).__name__)
+        )
     names = [name for name in names if name]
     models = recommended_first(names, spec) or sorted(set(names))
     return DiscoveryResult(True, "ok", None, models, frozenset(spec.recommended_models))

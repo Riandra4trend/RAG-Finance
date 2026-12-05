@@ -113,7 +113,7 @@ describe("formatAnswerForCopy", () => {
   });
 
   it("adds no source list when nothing is cited", () => {
-    const content = "> **Jawaban umum — belum diverifikasi dengan dokumen resmi yang terindeks.**\n\nPPh 21 dihitung...";
+    const content = "> **Jawaban umum: belum diverifikasi dengan dokumen resmi yang terindeks.**\n\nPPh 21 dihitung...";
     expect(formatAnswerForCopy({ content, citations: [citation(1)] })).toBe(content);
   });
 });
